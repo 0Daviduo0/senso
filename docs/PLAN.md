@@ -65,11 +65,16 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
 - Workspace: `senso-proto` (lib, puro), `senso-core` (bin), `senso-cli` (diagnostica), `app/Senso` (WinUI 3, unpackaged, Mica).
 - CI GitHub Actions: fmt, clippy e test in Rust, più la build dell'app.
 
-### Fase 1 — `senso-proto` + diagnostica
-- Parser e serializer degli input e output USB/BT, CRC32, feature `0x05`/`0x09`/`0x20`, effetti trigger tipizzati.
-- `senso-cli dump`: legge il pad reale (USB e BT), stampa stick, trigger, batteria e frequenza dei report.
-- `senso-cli light r g b` e `senso-cli trigger ...`: verificano la scrittura degli output su BT con CRC.
-- Test unitari su report catturati dal controller reale.
+### Fase 1 — `senso-proto` + diagnostica ✅
+- `senso-proto` (`no_std`): input USB/BT (ridotto e completo) con verifica CRC, output con flag, effetti trigger (off, feedback, weapon, vibration, raw), traduzione USB `0x02` → BT `0x31`, feature `0x05`/`0x09`/`0x20`.
+- `senso-hid`: enumerazione via CfgMgr32, apertura condivisa, overlapped I/O con timeout, feature report.
+- `senso` CLI: `list`, `info`, `dump`, `light`, `trigger`, `rumble`, `reset`.
+- Verificato su un DualSense reale via Bluetooth:
+  - circa 720 report/s, zero errori CRC;
+  - barra luminosa, LED giocatore, trigger (feedback e weapon) e vibrazione rispondono;
+  - offset dei trigger confermati: byte USB 11 (destro) e 22 (sinistro).
+- Da verificare via USB quando servirà (lunghezza dell'output report USB).
+- Nota: se HidHide ha residui di altri programmi, il controller risulta "Accesso negato" e `senso list` non lo trova. Va controllato con `HidHideCLI --dev-list`.
 
 ### Fase 2 — Motore in passthrough
 - Enumerazione e hot-plug: `CM_Register_Notification`, distinzione USB/BT, riconnessione automatica.

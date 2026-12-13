@@ -2,7 +2,7 @@
 
 Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetooth.
 
-> Stato: **fase 0**, solo lo scheletro del progetto. Non fa ancora nulla. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
+> Stato: **fase 1**: protocollo e strumento diagnostico `senso`, verificati su hardware reale. Il motore e il pad virtuale arrivano nelle fasi successive. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
 
 ## Obiettivi
 
@@ -28,6 +28,7 @@ Per i giochi con anti-cheat kernel c'è la modalità **passthrough**: nessun dis
 | Percorso | Cosa contiene |
 |---|---|
 | `crates/senso-proto` | Protocollo DualSense: report, CRC, effetti dei trigger. Niente I/O |
+| `crates/senso-hid` | Accesso HID Win32: enumerazione, lettura, scrittura, feature report |
 | `crates/senso-core` | Motore: I/O HID, elaborazione, pad virtuale, tray |
 | `crates/senso-cli` | Strumento diagnostico `senso` |
 | `app/Senso` | Interfaccia WinUI 3 (.NET 10, Windows App SDK) |
@@ -40,6 +41,18 @@ Requisiti: Rust stable (MSVC), .NET 10 SDK, Visual Studio Build Tools 2022 con i
 ```powershell
 cargo build --release
 dotnet build app/Senso -c Release
+```
+
+## Strumento diagnostico
+
+```powershell
+cargo run --release -p senso-cli -- list      # controller trovati
+cargo run --release -p senso-cli -- info      # firmware, MAC, batteria
+cargo run --release -p senso-cli -- dump      # input in tempo reale
+cargo run --release -p senso-cli -- light "#FF0078" --player 1
+cargo run --release -p senso-cli -- trigger right feedback 0 8
+cargo run --release -p senso-cli -- trigger left weapon 2 6 8
+cargo run --release -p senso-cli -- reset
 ```
 
 ## Riferimenti
