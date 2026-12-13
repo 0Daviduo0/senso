@@ -29,6 +29,7 @@ mod procs;
 mod profiles;
 mod settings;
 mod shaping;
+mod speaker;
 mod tray;
 mod virt;
 mod win;

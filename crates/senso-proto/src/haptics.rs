@@ -13,10 +13,23 @@
 //!
 //! Block `0x11` configures the audio path and carries a packet counter;
 //! block `0x12` carries one frame of 32 stereo samples. The report is 142
-//! bytes, CRC included. Layout from ds5-bt-haptics (yyusvf), itself based
-//! on DS5Dongle; no code is copied.
+//! bytes, CRC included.
+//!
+//! With sound for the speaker, report `0x36` carries the same haptic frame
+//! plus one 10 ms Opus frame of 200 bytes in block `0x13` (speaker) or
+//! `0x16` (headphone jack):
+//!
+//! ```text
+//! [0x36][seq << 4][0x91][7][flags][buffer x5][counter]
+//! [0x92][64][haptic frame][0x93][200][Opus frame] ... [CRC32 LE]
+//! ```
+//!
+//! The speaker also needs volume and audio control in report `0x31`; see
+//! [`write_volume`] and [`write_speaker_init`]. Layouts from ds5-bt-haptics
+//! (yyusvf), itself based on DS5Dongle; no code is copied.
 
 use crate::crc;
+use crate::output::{self, COMMON_LEN, common, flag};
 
 pub const BT_ID: u8 = 0x32;
 /// Length of a haptics-only report, CRC included.
@@ -67,6 +80,89 @@ pub fn write_audio_control(seq: u8, out: &mut [u8; BT_LEN]) {
     out.fill(0);
     out[..5].copy_from_slice(&[BT_ID, (seq & 0x0F) << 4, 0x11 | 0x80, 1, 0b10]);
     crc::seal(crc::SEED_OUTPUT, out);
+}
+
+pub const SPEAKER_ID: u8 = 0x36;
+/// Length of a haptics-and-speaker report, CRC included.
+pub const SPEAKER_LEN: usize = 398;
+/// One Opus frame: 10 ms of 48 kHz stereo at a constant 160 kbit/s.
+pub const OPUS_FRAME_BYTES: usize = 200;
+const TAG_SPEAKER: u8 = 0x13 | 0x80;
+const TAG_HEADPHONES: u8 = 0x16 | 0x80;
+/// Flags of the control block in `0x36`: speaker on, microphone off.
+const SPEAKER_CONTROL_FLAGS: u8 = 0b1111_1110;
+
+/// Builds report `0x36`: one haptic frame and one Opus frame. `counter`
+/// is the same packet counter as in [`write`]; `headphones` sends the
+/// sound to the headphone jack instead of the speaker.
+pub fn write_speaker(
+    seq: u8,
+    counter: u8,
+    frame: &[i8; FRAME_BYTES],
+    opus: &[u8; OPUS_FRAME_BYTES],
+    headphones: bool,
+    out: &mut [u8; SPEAKER_LEN],
+) {
+    out.fill(0);
+    out[..13].copy_from_slice(&[
+        SPEAKER_ID,
+        (seq & 0x0F) << 4,
+        TAG_CONTROL,
+        7,
+        SPEAKER_CONTROL_FLAGS,
+        BUFFER,
+        BUFFER,
+        BUFFER,
+        BUFFER,
+        BUFFER,
+        counter,
+        TAG_HAPTICS,
+        FRAME_BYTES as u8,
+    ]);
+    let mut at = 13;
+    for (o, &s) in out[at..at + FRAME_BYTES].iter_mut().zip(frame) {
+        *o = s as u8;
+    }
+    at += FRAME_BYTES;
+    out[at] = if headphones {
+        TAG_HEADPHONES
+    } else {
+        TAG_SPEAKER
+    };
+    out[at + 1] = OPUS_FRAME_BYTES as u8;
+    out[at + 2..at + 2 + OPUS_FRAME_BYTES].copy_from_slice(opus);
+    crc::seal(crc::SEED_OUTPUT, out);
+}
+
+/// Report `0x31` that enables audio control with noise cancelling on, as
+/// DS5Dongle sends on connect: without it the controller attenuates its
+/// speaker.
+pub fn write_speaker_init(seq: u8, out: &mut [u8; output::BT_LEN]) {
+    let mut c = [0u8; COMMON_LEN];
+    c[common::FLAGS0] = flag::AUDIO_CONTROL;
+    c[common::AUDIO_CONTROL] = 0x08;
+    output::write_bt(&c, seq, out);
+}
+
+/// Speaker and headphone mute bits of the power-save byte.
+const MUTE_OUTPUTS: u8 = 0x60;
+
+/// Report `0x31` with speaker and headphone volume, 0 to 100, and mute.
+/// The controller stays silent until it gets one.
+pub fn write_volume(seq: u8, volume: u8, muted: bool, out: &mut [u8; output::BT_LEN]) {
+    let mut c = [0u8; COMMON_LEN];
+    c[common::FLAGS0] = flag::VOLUME_HEADPHONES | flag::VOLUME_SPEAKER;
+    c[common::FLAGS1] = flag::POWER_SAVE;
+    c[common::VOLUME_HEADPHONES] = volume;
+    c[common::VOLUME_SPEAKER] = volume;
+    c[common::POWER_SAVE] = if muted { MUTE_OUTPUTS } else { 0 };
+    output::write_bt(&c, seq, out);
+}
+
+/// Controller volume for a USB audio volume in 1/256 dB, as DS5Dongle maps
+/// the Windows slider: 100 plus the decibels, within 0 to 100.
+pub fn volume_from_usb(db_256: i16) -> u8 {
+    (100 + i32::from(db_256) / 256).clamp(0, 100) as u8
 }
 
 /// USB speaker format of a wired DualSense: 4 channels, 16-bit LE, 48 kHz.
@@ -186,6 +282,50 @@ mod tests {
         assert_eq!(out[73], 0x80);
         assert!(out[74..138].iter().all(|&b| b == 0));
         assert!(crc::verify(crc::SEED_OUTPUT, &out));
+    }
+
+    #[test]
+    fn speaker_layout() {
+        let mut frame = [0i8; FRAME_BYTES];
+        frame[0] = -1;
+        frame[63] = 5;
+        let mut opus = [0u8; OPUS_FRAME_BYTES];
+        opus[0] = 0xAB;
+        opus[199] = 0xCD;
+        let mut out = [0u8; SPEAKER_LEN];
+        write_speaker(2, 7, &frame, &opus, false, &mut out);
+        assert_eq!(
+            out[..13],
+            [0x36, 0x20, 0x91, 7, 0xFE, 48, 48, 48, 48, 48, 7, 0x92, 64]
+        );
+        assert_eq!(out[13], 0xFF);
+        assert_eq!(out[76], 5);
+        assert_eq!(out[77..80], [0x93, 200, 0xAB]);
+        assert_eq!(out[278], 0xCD);
+        assert!(out[279..394].iter().all(|&b| b == 0));
+        assert!(crc::verify(crc::SEED_OUTPUT, &out));
+        write_speaker(2, 7, &frame, &opus, true, &mut out);
+        assert_eq!(out[77], 0x96);
+    }
+
+    #[test]
+    fn volume_and_init() {
+        let mut out = [0u8; output::BT_LEN];
+        write_volume(1, 70, true, &mut out);
+        assert_eq!(out[..5], [0x31, 0x10, 0x10, 0x30, 0x02]);
+        assert_eq!((out[7], out[8], out[12]), (70, 70, 0x60));
+        assert!(crc::verify(crc::SEED_OUTPUT, &out));
+        write_speaker_init(0, &mut out);
+        assert_eq!((out[3], out[10]), (0x80, 0x08));
+        assert!(crc::verify(crc::SEED_OUTPUT, &out));
+    }
+
+    #[test]
+    fn volume_mapping() {
+        assert_eq!(volume_from_usb(0), 100);
+        assert_eq!(volume_from_usb(-30 * 256), 70);
+        assert_eq!(volume_from_usb(-60 * 256), 40);
+        assert_eq!(volume_from_usb(i16::MIN), 0);
     }
 
     #[test]

@@ -55,6 +55,8 @@ pub enum AudioEvent<'a> {
     Speaker(&'a [u8]),
     /// The host closed the speaker stream.
     SpeakerStopped,
+    /// The host set the speaker's volume (1/256 dB) or mute.
+    SpeakerVolume { volume: i16, mute: bool },
 }
 
 /// Called with the virtual speaker's audio. Giving one selects the audio
@@ -634,7 +636,8 @@ fn set_interface(s: &Shared, interface: u8, alt: u8) -> Option<Vec<u8>> {
 
 /// UAC 1.0 requests to feature units 2 (speaker) and 5 (microphone):
 /// mute (selector 1) and master volume (selector 2). The values are kept
-/// and read back but change nothing: haptics must not follow the volume.
+/// and read back. The speaker's go to the audio sink, for the controller's
+/// own speaker; haptics must not follow them.
 fn unit_request(s: &Shared, unit: u8, request: u8, value: u16, data: &[u8]) -> Option<Vec<u8>> {
     let index = match unit {
         d::UNIT_SPEAKER => 0,
@@ -648,15 +651,25 @@ fn unit_request(s: &Shared, unit: u8, request: u8, value: u16, data: &[u8]) -> O
     let mut st = s.state();
     let u = &mut st.units[index];
     match (selector, request) {
-        (1, 0x01) => {
-            u.mute = *data.first()?;
+        (1 | 2, 0x01) => {
+            if selector == 1 {
+                u.mute = *data.first()?;
+            } else {
+                u.volume = i16::from_le_bytes([*data.first()?, *data.get(1)?]);
+            }
+            let set = *u;
+            drop(st);
+            if index == 0
+                && let Some(a) = &s.on_audio
+            {
+                a(AudioEvent::SpeakerVolume {
+                    volume: set.volume,
+                    mute: set.mute != 0,
+                });
+            }
             Some(Vec::new())
         }
         (1, 0x81) => Some(vec![u.mute]),
-        (2, 0x01) => {
-            u.volume = i16::from_le_bytes([*data.first()?, *data.get(1)?]);
-            Some(Vec::new())
-        }
         (2, 0x81) => Some(u.volume.to_le_bytes().to_vec()),
         (2, 0x82) => Some(VOLUME_MIN.to_le_bytes().to_vec()),
         (2, 0x83) => Some(VOLUME_MAX.to_le_bytes().to_vec()),

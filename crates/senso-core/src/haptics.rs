@@ -20,18 +20,25 @@
 //!   control block comes again (verified: a 6 s pause, then frames alone,
 //!   stays still). So any pause longer than [`REOPEN_AFTER`] is followed by
 //!   that block before the first frame.
+//! - **Speaker.** Channels 1-2 go to [`Speaker`]. While it has Opus frames,
+//!   each haptic frame leaves with one of them in report `0x36` instead of
+//!   `0x32`. The Windows volume and mute of the virtual speaker go to the
+//!   controller in report `0x31`, which also mutes the speaker and the
+//!   headphone jack while nothing plays: an open amplifier hisses quietly.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use senso_hid::{DeviceInfo, HidDevice};
 use senso_proto::haptics::{self, Downsampler, FRAME_BYTES, FRAME_SAMPLES};
+use senso_proto::output;
 
 use crate::engine::MmcssGuard;
 use crate::log::log;
+use crate::speaker::Speaker;
 use crate::virt::{AudioEvent, AudioSink};
 
 /// Frames buffered before sending starts or resumes.
@@ -50,12 +57,22 @@ struct Ring {
 
 struct Shared {
     ring: Mutex<Ring>,
+    /// `None` when the encoder could not start: haptics only.
+    speaker: Option<Mutex<Speaker>>,
+    /// Windows volume of the virtual speaker, 1/256 dB, and its mute.
+    volume: AtomicI16,
+    mute: AtomicBool,
     stop: AtomicBool,
 }
 
 impl Shared {
     fn ring(&self) -> std::sync::MutexGuard<'_, Ring> {
         self.ring.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn speaker(&self) -> Option<std::sync::MutexGuard<'_, Speaker>> {
+        let s = self.speaker.as_ref()?;
+        Some(s.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -68,11 +85,30 @@ impl Haptics {
     /// Starts the sending thread. `seq` is the output sequence shared with
     /// the thread that writes report `0x31`.
     pub fn start(info: &DeviceInfo, seq: Arc<AtomicU8>) -> std::io::Result<Self> {
+        let speaker = if info.output_len < haptics::SPEAKER_LEN {
+            log!(
+                "controller {}: output reports of {} bytes, no room for the speaker",
+                info.serial,
+                info.output_len
+            );
+            None
+        } else {
+            match Speaker::new() {
+                Ok(s) => Some(Mutex::new(s)),
+                Err(e) => {
+                    log!("controller {}: speaker encoder failed: {e}", info.serial);
+                    None
+                }
+            }
+        };
         let shared = Arc::new(Shared {
             ring: Mutex::new(Ring {
                 samples: VecDeque::with_capacity(MAX_FRAMES * FRAME_SAMPLES * 2),
                 ..Default::default()
             }),
+            speaker,
+            volume: AtomicI16::new(0),
+            mute: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let thread = {
@@ -90,10 +126,10 @@ impl Haptics {
     /// The virtual pad's audio sink, feeding this sender.
     pub fn sink(&self) -> AudioSink {
         let shared = self.shared.clone();
-        Box::new(move |event| {
-            let mut r = shared.ring();
-            match event {
-                AudioEvent::Speaker(pcm) => {
+        Box::new(move |event| match event {
+            AudioEvent::Speaker(pcm) => {
+                {
+                    let mut r = shared.ring();
                     let Ring { down, samples, .. } = &mut *r;
                     down.push(pcm, |s| samples.push_back(s));
                     let max = MAX_FRAMES * FRAME_SAMPLES;
@@ -103,10 +139,23 @@ impl Haptics {
                         r.dropped += extra as u32;
                     }
                 }
-                AudioEvent::SpeakerStopped => {
+                if let Some(mut s) = shared.speaker() {
+                    s.push(pcm);
+                }
+            }
+            AudioEvent::SpeakerStopped => {
+                {
+                    let mut r = shared.ring();
                     r.down.reset();
                     r.samples.clear();
                 }
+                if let Some(mut s) = shared.speaker() {
+                    s.reset();
+                }
+            }
+            AudioEvent::SpeakerVolume { volume, mute } => {
+                shared.volume.store(volume, Ordering::Relaxed);
+                shared.mute.store(mute, Ordering::Relaxed);
             }
         })
     }
@@ -170,12 +219,14 @@ fn sender(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
         }
     };
     let _mmcss = MmcssGuard::games();
-    let mut out = vec![0u8; info.output_len.max(haptics::BT_LEN)];
+    let mut out = vec![0u8; info.output_len.max(haptics::SPEAKER_LEN)];
     let mut report = [0u8; haptics::BT_LEN];
-    let mut write = |report: &[u8; haptics::BT_LEN]| {
+    let mut speaker_report = [0u8; haptics::SPEAKER_LEN];
+    let mut state = [0u8; output::BT_LEN];
+    let mut write = |report: &[u8]| {
         // Padded to the collection's output length, as every write must be.
         out.fill(0);
-        out[..haptics::BT_LEN].copy_from_slice(report);
+        out[..report.len()].copy_from_slice(report);
         device.write(&out[..info.output_len])
     };
     let next_seq = || seq.fetch_add(1, Ordering::Relaxed) & 0x0F;
@@ -185,6 +236,14 @@ fn sender(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
         log!("controller {}: haptics unavailable: {e}", info.serial);
         return;
     }
+    if shared.speaker.is_some() {
+        haptics::write_speaker_init(next_seq(), &mut state);
+        if let Err(e) = write(&state) {
+            log!("controller {}: speaker init failed: {e}", info.serial);
+        }
+    }
+    // Volume and mute last sent to the controller.
+    let mut sent_volume: Option<(u8, bool)> = None;
 
     let period = Duration::from_secs_f64(FRAME_SAMPLES as f64 / f64::from(haptics::SAMPLE_RATE));
     let mut gate = Gate::default();
@@ -212,6 +271,28 @@ fn sender(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
             }
             gate.tick(&mut r.samples)
         };
+        let (playing, opus) = match shared.speaker() {
+            Some(mut s) => {
+                let opus = if matches!(tick, Tick::Send(_)) {
+                    s.take()
+                } else {
+                    None
+                };
+                (s.active(), opus)
+            }
+            None => (false, None),
+        };
+        if shared.speaker.is_some() {
+            let volume = haptics::volume_from_usb(shared.volume.load(Ordering::Relaxed));
+            let want = (volume, shared.mute.load(Ordering::Relaxed) || !playing);
+            if sent_volume != Some(want) {
+                sent_volume = Some(want);
+                haptics::write_volume(next_seq(), want.0, want.1, &mut state);
+                if let Err(e) = write(&state) {
+                    log!("controller {}: speaker volume failed: {e}", info.serial);
+                }
+            }
+        }
         let Tick::Send(frame) = tick else { continue };
         if last_sent.elapsed() > REOPEN_AFTER {
             haptics::write_audio_control(next_seq(), &mut report);
@@ -219,9 +300,25 @@ fn sender(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
             counter = 0;
         }
         last_sent = Instant::now();
-        haptics::write(next_seq(), counter, &frame, &mut report);
+        let sent = match &opus {
+            Some(opus) => {
+                haptics::write_speaker(
+                    next_seq(),
+                    counter,
+                    &frame,
+                    opus,
+                    false,
+                    &mut speaker_report,
+                );
+                write(&speaker_report)
+            }
+            None => {
+                haptics::write(next_seq(), counter, &frame, &mut report);
+                write(&report)
+            }
+        };
         counter = counter.wrapping_add(1);
-        match write(&report) {
+        match sent {
             Ok(()) => failures = 0,
             Err(e) => {
                 failures += 1;

@@ -29,6 +29,9 @@ pub mod common {
     pub const FLAGS1: usize = 1;
     pub const MOTOR_RIGHT: usize = 2;
     pub const MOTOR_LEFT: usize = 3;
+    pub const VOLUME_HEADPHONES: usize = 4;
+    pub const VOLUME_SPEAKER: usize = 5;
+    pub const AUDIO_CONTROL: usize = 7;
     pub const MUTE_LED: usize = 8;
     pub const POWER_SAVE: usize = 9;
     pub const TRIGGER_RIGHT: usize = 10;
@@ -47,8 +50,12 @@ pub mod flag {
     pub const HAPTICS_SELECT: u8 = 1 << 1;
     pub const TRIGGER_RIGHT: u8 = 1 << 2;
     pub const TRIGGER_LEFT: u8 = 1 << 3;
+    pub const VOLUME_HEADPHONES: u8 = 1 << 4;
+    pub const VOLUME_SPEAKER: u8 = 1 << 5;
+    pub const AUDIO_CONTROL: u8 = 1 << 7;
     // flags1
     pub const MUTE_LED: u8 = 1 << 0;
+    /// Also covers the audio mute bits of the power-save byte.
     pub const POWER_SAVE: u8 = 1 << 1;
     pub const LIGHTBAR: u8 = 1 << 2;
     pub const RELEASE_LEDS: u8 = 1 << 3;

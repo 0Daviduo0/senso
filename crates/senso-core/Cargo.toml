@@ -11,6 +11,7 @@ rust-version.workspace = true
 senso-proto.workspace = true
 senso-hid.workspace = true
 senso-shape.workspace = true
+opus-pure = "0.2"
 windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Devices_DeviceAndDriverInstallation",
