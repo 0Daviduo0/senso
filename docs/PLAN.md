@@ -90,18 +90,34 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
   - riconnessione dopo un riavvio del dispositivo HID in circa 0,45 s;
   - build release: 0,36% di un core, 2,7 MB di memoria privata, eseguibile da 208 KB.
 
-### Fase 3 — Pad virtuale (nucleo del progetto)
-- Server USB/IP 1.1.1 in-process su `127.0.0.1`: `OP_REQ_DEVLIST`, `OP_REQ_IMPORT`, `CMD_SUBMIT`/`RET_SUBMIT`, `CMD_UNLINK`. Prima versione **solo HID**, senza interfacce audio.
-- Descrittori USB di un DualSense cablato, copiati byte per byte da un dump pubblico (come fanno i progetti citati).
-- Attach tramite l'IOCTL di usbip-win2 (`PLUGIN_HARDWARE`), con fallback su `usbip.exe attach`.
+### Fase 3 — Pad virtuale (nucleo del progetto) ✅
+- Server USB/IP 1.1.1 in-process su `127.0.0.1`, porta scelta dal sistema: `OP_REQ_DEVLIST`, `OP_REQ_IMPORT`, `CMD_SUBMIT`/`RET_SUBMIT`, `CMD_UNLINK`. Prima versione **solo HID**, senza interfacce audio: il pad è un dispositivo USB a interfaccia singola.
+- Descrittori:
+  - report descriptor HID del DualSense cablato (273 byte), verificato byte per byte contro il dump pubblico di dogtopus;
+  - device e HID descriptor dal `lsusb -v` di un controller reale;
+  - differenze volute: endpoint interrupt a 1 ms invece di 4 ms (il BT arriva a ~700 report/s) e una stringa seriale `SENSOVn`, che permette al motore di riconoscere i propri pad virtuali.
+- Attach con l'IOCTL `PLUGIN_HARDWARE_ONCE` di usbip-win2, ricezione "low latency". Il layout della richiesta dipende dalla release (0.9.8.1: 1124 byte, verificato sugli header ufficiali) e si sceglie dalla versione di `usbip.exe`, perché il driver non ha risorsa versione. Fallback: `usbip.exe attach --once`. La 0.9.7.8 viene rifiutata.
 - Client HidHide via `\\.\HidHide` + `DeviceIoControl`:
-  1. aggiungere l'istanza fisica alla blacklist;
-  2. mettere il nostro exe in whitelist;
-  3. attivare HidHide.
-  Ogni modifica va prima scritta in un **journal**. All'avvio dopo un crash, il journal permette di ripristinare tutto, così il controller non resta nascosto.
-- Pipeline input: report fisico → normalizzazione → elaborazione (fase 4) → report USB `0x01` virtuale, con contatore e timestamp coerenti.
-- Pipeline output: il gioco scrive `0x02` sul virtuale → inoltro al fisico. Su USB va così com'è; su BT va convertito in `0x31` + CRC. I report identici ripetuti vanno limitati: Steam ne manda circa 100/s.
-- Verifica: un gioco nativo (es. Horizon Zero Dawn Remastered, Spider-Man 2) vede il DualSense, e trigger e luce rispondono via BT.
+  1. il nostro exe va in whitelist;
+  2. la collection HID fisica e il suo nodo padre (BTHENUM o USB) vanno in blacklist;
+  3. HidHide viene attivato, se non lo era già.
+  Ogni modifica è scritta prima nel **journal** (`%LOCALAPPDATA%\Senso\hidhide.journal`, con `fsync`). Si annota solo ciò che non c'era già, quindi il ripristino rimette HidHide esattamente com'era.
+- Il ripristino avviene spegnendo la modalità, uscendo e a ogni avvio del motore. Verificato con un crash simulato (`taskkill /F`): il controller resta nascosto e il pad virtuale sparisce, poi al riavvio il journal annulla le 3 modifiche.
+- Pipeline input: report fisico → report USB `0x01` virtuale. Su BT si copia il corpo comune di 63 byte, con contatore e timestamp del controller. Un report in arrivo completa subito un URB interrupt-IN in attesa. L'elaborazione arriverà nella fase 4.
+- Feature report sul pad virtuale, presi dal fisico:
+  - `0x05` calibrazione;
+  - `0x09` MAC con il bit "locally administered";
+  - `0x20` firmware, con la versione di update portata ad almeno 2.24, altrimenti SDL dimezza la vibrazione.
+  Su BT il CRC finale viene azzerato.
+- Pipeline output: il gioco scrive `0x02` (interrupt OUT o SET_REPORT) → coda → thread di scrittura con un secondo handle, così una scrittura BT lenta non ferma l'input. Su BT diventa `0x31` + CRC, imbottito a 547 byte (la lunghezza di output della collection BT). I report identici consecutivi vengono scartati e la coda ha un limite di 32.
+- Tray: voce "DualSense virtuale" con spunta, ricordata in `%LOCALAPPDATA%\Senso\core.ini`. Se usbip-win2 o HidHide mancano, la voce è grigia e dice il perché. Il tooltip mostra "· virtuale" quando il pad è collegato.
+- Verificato su DualSense via Bluetooth:
+  - le app non in whitelist vedono solo `USB\VID_054C&PID_0CE6\SENSOV1`;
+  - input sul pad virtuale a 670-720 report/s;
+  - feature corrette (calibrazione, MAC locale, firmware 6.48);
+  - barra luminosa, LED giocatore e trigger "weapon" scritti sul virtuale arrivano al controller via BT;
+  - attivazione e disattivazione a caldo: pad pronto in circa 20 ms, rimozione immediata.
+  - un gioco con supporto DualSense nativo vede il controller; comandi, trigger adattivi e luce funzionano via BT (verificato dall'utente).
 
 ### Fase 4 — Zone morte e curve
 - Levette:

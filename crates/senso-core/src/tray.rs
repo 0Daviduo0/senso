@@ -18,8 +18,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, KillTimer, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, KillTimer, MF_CHECKED,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
     WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_SETTINGCHANGE, WM_TIMER,
@@ -30,6 +30,7 @@ use crate::engine::{DeviceStatus, Engine};
 use crate::hotplug::Hotplug;
 use crate::icon::{self, Icon};
 use crate::log::log;
+use crate::settings::Settings;
 use crate::win::{Notifier, WM_APP_DEVICES, WM_APP_STATUS, WM_APP_TRAY, wide};
 
 const TIMER_RESCAN: usize = 1;
@@ -39,6 +40,7 @@ const RETRY_DELAY_MS: u32 = 2100;
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
+const CMD_VIRTUAL: usize = 3;
 
 const TRAY_ID: u32 = 1;
 /// Keyboard selection of the tray icon (`NIN_SELECT | NINF_KEY`).
@@ -51,6 +53,7 @@ struct App {
     icon_on: Option<Icon>,
     icon_off: Option<Icon>,
     taskbar_created: u32,
+    settings: Settings,
 }
 
 /// Runs the engine until the user picks "Exit" or the session ends.
@@ -105,9 +108,15 @@ pub fn run() -> i32 {
             icon_on: icon::tray_icon(light, false),
             icon_off: icon::tray_icon(light, true),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            settings: Settings::load(),
         });
         let app = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
+        if (*app).settings.virtual_pad
+            && let Err(why) = (*app).engine.set_virtual_mode(true)
+        {
+            log!("virtual mode unavailable: {why}");
+        }
         (*app).add_icon();
         (*app).rescan();
 
@@ -210,6 +219,22 @@ impl App {
                 AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&describe(s)).as_ptr());
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            match Engine::virtual_unavailable() {
+                Some(why) if !self.engine.virtual_mode() => {
+                    let text = format!("DualSense virtuale: {why}");
+                    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&text).as_ptr());
+                }
+                _ => {
+                    let check = if self.engine.virtual_mode() {
+                        MF_CHECKED
+                    } else {
+                        0
+                    };
+                    let text = wide("DualSense virtuale");
+                    AppendMenuW(menu, MF_STRING | check, CMD_VIRTUAL, text.as_ptr());
+                }
+            }
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, CMD_OPEN, wide("Apri Senso").as_ptr());
             AppendMenuW(menu, MF_STRING, CMD_EXIT, wide("Esci").as_ptr());
             // Required so the menu closes when the user clicks elsewhere.
@@ -225,6 +250,18 @@ impl App {
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
             DestroyMenu(menu);
         }
+    }
+
+    fn toggle_virtual(&mut self) {
+        let on = !self.engine.virtual_mode();
+        match self.engine.set_virtual_mode(on) {
+            Ok(()) => {
+                self.settings.virtual_pad = on;
+                self.settings.save();
+            }
+            Err(why) => log!("virtual mode unavailable: {why}"),
+        }
+        self.refresh();
     }
 
     fn open_app(&self) {
@@ -267,7 +304,8 @@ fn describe(s: &DeviceStatus) -> String {
     } else {
         "DualSense"
     };
-    format!("{name} · {link} · {battery}")
+    let mode = if s.virtual_pad { " · virtuale" } else { "" };
+    format!("{name} · {link} · {battery}{mode}")
 }
 
 /// The WinUI app: next to the engine when installed, or in the app's build
@@ -345,6 +383,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_COMMAND => {
                 match wparam & 0xFFFF {
                     CMD_OPEN => app.open_app(),
+                    CMD_VIRTUAL => app.toggle_virtual(),
                     CMD_EXIT => {
                         DestroyWindow(hwnd);
                     }

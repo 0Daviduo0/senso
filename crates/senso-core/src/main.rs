@@ -1,18 +1,26 @@
 //! Senso engine. Runs in the user session as a tray process.
 //!
-//! Phase 2: passthrough. The engine follows controllers as they connect and
-//! disconnect, reads their input at high priority and shows status in the
-//! tray. It never writes to the controller, so games keep full control.
+//! The engine follows controllers as they connect and disconnect, reads
+//! their input at high priority and shows status in the tray.
+//!
+//! - Passthrough mode: it never writes to the controller, so games keep
+//!   full control.
+//! - Virtual mode: a virtual wired DualSense stands in for each controller
+//!   and the physical one is hidden from games (see `engine`).
 //!
 //! Pass `--console` to also log to the terminal that started it.
 
 #![windows_subsystem = "windows"]
 
 mod engine;
+mod forward;
+mod hidhide;
 mod hotplug;
 mod icon;
 mod log;
+mod settings;
 mod tray;
+mod virt;
 mod win;
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};

@@ -2,7 +2,7 @@
 
 Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetooth.
 
-> Stato: **fase 2**. Il motore gira in tray in modalità passthrough: segue i controller che si collegano e scollegano e ne mostra lo stato senza mai scrivere al controller. Protocollo e strumento diagnostico `sensoctl` sono verificati su hardware reale. Pad virtuale e zone morte arrivano nelle fasi successive. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
+> Stato: **fase 3**. Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. In passthrough non scrive mai al controller. Zone morte e profili arrivano nelle fasi successive. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
 
 ## Obiettivi
 
@@ -29,7 +29,7 @@ Per i giochi con anti-cheat kernel c'è la modalità **passthrough**: nessun dis
 |---|---|
 | `crates/senso-proto` | Protocollo DualSense: report, CRC, effetti dei trigger. Niente I/O |
 | `crates/senso-hid` | Accesso HID Win32: enumerazione, lettura, scrittura, feature report |
-| `crates/senso-core` | Motore in tray: rilevamento dei controller, lettura ad alta priorità, stato. In seguito pad virtuale ed elaborazione |
+| `crates/senso-core` | Motore in tray: rilevamento dei controller, lettura ad alta priorità, pad virtuale USB/IP, HidHide, inoltro degli output |
 | `crates/senso-cli` | Strumento diagnostico `sensoctl` |
 | `app/Senso` | Interfaccia WinUI 3 (.NET 10, Windows App SDK) |
 | `docs/PLAN.md` | Piano e decisioni |
@@ -50,7 +50,16 @@ cargo run --release -p senso-core              # in tray
 cargo run --release -p senso-core -- --console # con log nel terminale
 ```
 
-Il log sta in `%LOCALAPPDATA%\Senso\logs\core.log`. Dal menu della tray: "Apri Senso" ed "Esci".
+Il log sta in `%LOCALAPPDATA%\Senso\logs\core.log`. Dal menu della tray: "DualSense virtuale", "Apri Senso" ed "Esci".
+
+### DualSense virtuale
+
+Richiede [usbip-win2](https://github.com/vadimgrn/usbip-win2) 0.9.8.1, 0.9.8.0 o 0.9.7.7 (mai 0.9.7.8) e [HidHide](https://github.com/nefarius/HidHide) 1.5. Se mancano, la voce del menu è disattivata e dice perché.
+
+- La scelta resta tra un avvio e l'altro (`%LOCALAPPDATA%\Senso\core.ini`).
+- Ogni modifica a HidHide viene prima annotata in `%LOCALAPPDATA%\Senso\hidhide.journal`. Spegnendo la modalità, uscendo o riavviando il motore dopo un crash, il motore annulla esattamente quelle modifiche e il controller torna visibile.
+- Per i giochi su Steam, Steam Input va disattivato, altrimenti Steam prende il controller.
+- Per ora il pad virtuale espone solo la funzione HID: niente altoparlante, microfono e vibrazione HD (fase 6).
 
 ## Strumento diagnostico
 

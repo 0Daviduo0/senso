@@ -3,6 +3,11 @@
 //! One reader thread per controller. In passthrough mode a thread only
 //! reads: it never writes output reports, so the game that also has the
 //! controller open stays in full control of triggers, lights and motors.
+//!
+//! In virtual mode each controller gets a virtual wired DualSense (see
+//! `virt`), the physical one is hidden from games with HidHide, input is
+//! forwarded to the virtual pad and the game's output comes back to the
+//! physical controller (see `forward`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +24,10 @@ use windows_sys::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
 };
 
+use crate::forward::Link;
+use crate::hidhide::{self, Hider};
 use crate::log::log;
+use crate::virt::{self, SERIAL_PREFIX};
 use crate::win::{Notifier, wide};
 
 /// What the UI needs to know about one controller.
@@ -31,6 +39,8 @@ pub struct DeviceStatus {
     pub battery: Option<Battery>,
     /// Input reports per second, measured over the last second.
     pub rate: u32,
+    /// A virtual controller stands in for this one and the driver uses it.
+    pub virtual_pad: bool,
 }
 
 struct Slot {
@@ -43,6 +53,9 @@ struct Slot {
 pub struct Engine {
     slots: HashMap<String, Slot>,
     notify: Notifier,
+    /// Virtual mode, read by every reader thread.
+    virtual_mode: Arc<AtomicBool>,
+    hider: Hider,
 }
 
 /// A reader that dies sooner than this is not restarted at once, to avoid
@@ -51,9 +64,58 @@ const RESTART_BACKOFF: Duration = Duration::from_secs(2);
 
 impl Engine {
     pub fn new(notify: Notifier) -> Self {
+        // Undo what a previous run left hidden, e.g. after a crash.
+        if let Err(e) = hidhide::restore() {
+            log!("HidHide restore failed: {e}");
+        }
         Self {
             slots: HashMap::new(),
             notify,
+            virtual_mode: Arc::new(AtomicBool::new(false)),
+            hider: Hider::new(),
+        }
+    }
+
+    /// Why virtual mode cannot run, or `None` when it can.
+    pub fn virtual_unavailable() -> Option<String> {
+        virt::vhci::unavailable().or_else(hidhide::unavailable)
+    }
+
+    pub fn virtual_mode(&self) -> bool {
+        self.virtual_mode.load(Ordering::Relaxed)
+    }
+
+    /// Turns virtual mode on or off. Fails, leaving it off, when usbip-win2
+    /// or HidHide is missing.
+    pub fn set_virtual_mode(&mut self, on: bool) -> Result<(), String> {
+        if on {
+            if let Some(why) = Self::virtual_unavailable() {
+                return Err(why);
+            }
+            self.virtual_mode.store(true, Ordering::Relaxed);
+            let paths: Vec<String> = self.slots.keys().cloned().collect();
+            for path in paths {
+                self.hide(&path);
+            }
+            log!("virtual mode on");
+        } else {
+            self.virtual_mode.store(false, Ordering::Relaxed);
+            if let Err(e) = hidhide::restore() {
+                log!("HidHide restore failed: {e}");
+            }
+            log!("virtual mode off");
+        }
+        Ok(())
+    }
+
+    fn hide(&self, path: &str) {
+        let ids = hidhide::ids_for(path);
+        if ids.is_empty() {
+            log!("no instance id for {path}");
+            return;
+        }
+        if let Err(e) = self.hider.hide(&ids) {
+            log!("HidHide: {e}");
         }
     }
 
@@ -89,7 +151,7 @@ impl Engine {
         });
 
         for info in devices {
-            if self.slots.contains_key(&info.path) {
+            if self.slots.contains_key(&info.path) || info.serial.starts_with(SERIAL_PREFIX) {
                 continue;
             }
             log!(
@@ -98,6 +160,9 @@ impl Engine {
                 info.transport,
                 info.serial
             );
+            if self.virtual_mode() {
+                self.hide(&info.path);
+            }
             let slot = self.spawn(info.clone());
             self.slots.insert(info.path, slot);
         }
@@ -111,14 +176,16 @@ impl Engine {
             connected: true,
             battery: None,
             rate: 0,
+            virtual_pad: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (status, stop, notify) = (status.clone(), stop.clone(), self.notify);
+            let virtual_mode = self.virtual_mode.clone();
             std::thread::Builder::new()
                 .name("senso-reader".into())
                 .spawn(move || {
-                    reader(info, &status, &stop, notify);
+                    reader(info, &status, &stop, &virtual_mode, notify);
                     lock(&status).connected = false;
                     notify.status_changed();
                 })
@@ -147,6 +214,11 @@ impl Engine {
         }
         for (_, slot) in self.slots.drain() {
             let _ = slot.thread.join();
+        }
+        // Virtual pads are gone with their readers: show the controllers
+        // to games again.
+        if let Err(e) = hidhide::restore() {
+            log!("HidHide restore failed: {e}");
         }
     }
 }
@@ -179,7 +251,16 @@ impl Drop for MmcssGuard {
 /// request is repeated.
 const SILENCE: Duration = Duration::from_secs(1);
 
-fn reader(info: DeviceInfo, status: &Mutex<DeviceStatus>, stop: &AtomicBool, notify: Notifier) {
+/// A virtual pad the driver has not taken within this time is recreated.
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn reader(
+    info: DeviceInfo,
+    status: &Mutex<DeviceStatus>,
+    stop: &AtomicBool,
+    virtual_mode: &AtomicBool,
+    notify: Notifier,
+) {
     let mut device = match HidDevice::open(&info) {
         Ok(d) => d,
         Err(e) => {
@@ -210,8 +291,34 @@ fn reader(info: DeviceInfo, status: &Mutex<DeviceStatus>, stop: &AtomicBool, not
     let mut crc_errors = 0u32;
     let mut last_battery: Option<Battery> = None;
     let mut seconds = 0u32;
+    let mut link: Option<(Link, Instant)> = None;
+    let mut next_attempt = Instant::now();
+    let mut usb = [0u8; senso_proto::input::USB_LEN];
 
     while !stop.load(Ordering::Relaxed) {
+        if virtual_mode.load(Ordering::Relaxed) {
+            let stale = link
+                .as_ref()
+                .is_some_and(|(l, since)| !l.pad.connected() && since.elapsed() > ATTACH_TIMEOUT);
+            if stale {
+                log!(
+                    "controller {}: virtual controller lost, recreating",
+                    info.serial
+                );
+                link = None;
+            }
+            if link.is_none() && Instant::now() >= next_attempt {
+                match Link::create(&device) {
+                    Ok(l) => link = Some((l, Instant::now())),
+                    Err(e) => log!("controller {}: virtual controller failed: {e}", info.serial),
+                }
+                next_attempt = Instant::now() + ATTACH_TIMEOUT;
+            }
+        } else if link.take().is_some() {
+            set_virtual(status, false, notify);
+            next_attempt = Instant::now();
+        }
+
         let n = match device.read_timeout(&mut buf, 250) {
             Ok(Some(n)) => n,
             Ok(None) => {
@@ -231,6 +338,12 @@ fn reader(info: DeviceInfo, status: &Mutex<DeviceStatus>, stop: &AtomicBool, not
         };
         last_report = Instant::now();
         count += 1;
+
+        if let Some((l, _)) = &link
+            && senso_proto::bridge::usb_input(&buf[..n], bluetooth, &mut usb).is_ok()
+        {
+            l.pad.push_input(&usb);
+        }
 
         match InputState::parse(&buf[..n], bluetooth) {
             Ok(state) if state.format == Format::Full => {
@@ -253,6 +366,10 @@ fn reader(info: DeviceInfo, status: &Mutex<DeviceStatus>, stop: &AtomicBool, not
         }
 
         if window.elapsed() >= Duration::from_secs(1) {
+            let attached = link.as_ref().is_some_and(|(l, _)| l.pad.connected());
+            if lock(status).virtual_pad != attached {
+                set_virtual(status, attached, notify);
+            }
             lock(status).rate = count;
             seconds += 1;
             if crate::log::verbose() && seconds.is_multiple_of(5) {
@@ -266,4 +383,9 @@ fn reader(info: DeviceInfo, status: &Mutex<DeviceStatus>, stop: &AtomicBool, not
             window = Instant::now();
         }
     }
+}
+
+fn set_virtual(status: &Mutex<DeviceStatus>, on: bool, notify: Notifier) {
+    lock(status).virtual_pad = on;
+    notify.status_changed();
 }

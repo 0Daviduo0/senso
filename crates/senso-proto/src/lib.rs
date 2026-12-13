@@ -9,6 +9,7 @@
 
 #![no_std]
 
+pub mod bridge;
 pub mod crc;
 pub mod feature;
 pub mod input;

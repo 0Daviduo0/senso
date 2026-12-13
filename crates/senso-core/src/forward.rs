@@ -1,0 +1,231 @@
+//! Link between one physical controller and its virtual stand-in.
+//!
+//! Input: the reader thread converts each physical report to the wired
+//! layout and pushes it to the virtual pad.
+//! Output: what the game writes to the virtual pad (wired `0x02`) is
+//! queued here and written to the physical controller by a thread of its
+//! own, through a second handle, so a slow Bluetooth write never holds up
+//! input. Bluetooth gets the report translated to `0x31` with its CRC.
+//! Identical consecutive reports are dropped: Steam and many games resend
+//! the same state about 100 times a second.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use senso_hid::{DeviceInfo, HidDevice};
+use senso_proto::{Transport, bridge, feature, output};
+
+use crate::log::log;
+use crate::virt::{Features, VirtualPad};
+
+/// Reports waiting beyond this are dropped, oldest first.
+const QUEUE_MAX: usize = 32;
+
+#[derive(Default)]
+struct Queue {
+    reports: VecDeque<Vec<u8>>,
+    last: Vec<u8>,
+    dropped: u32,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    fn push(&self, report: &[u8]) {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.last == report {
+            return;
+        }
+        q.last.clear();
+        q.last.extend_from_slice(report);
+        if q.reports.len() >= QUEUE_MAX {
+            q.reports.pop_front();
+            q.dropped += 1;
+        }
+        q.reports.push_back(report.to_vec());
+        drop(q);
+        self.ready.notify_one();
+    }
+}
+
+/// A live virtual pad plus the thread forwarding its output.
+pub struct Link {
+    pub pad: VirtualPad,
+    shared: Arc<Shared>,
+    writer: Option<JoinHandle<()>>,
+}
+
+impl Link {
+    /// Reads the feature reports the virtual pad mirrors, then creates it.
+    pub fn create(device: &HidDevice) -> std::io::Result<Self> {
+        let info = &device.info;
+        let bluetooth = info.transport == Transport::Bluetooth;
+        let mut features = Features::default();
+        for id in [
+            feature::CALIBRATION_ID,
+            feature::PAIRING_ID,
+            feature::FIRMWARE_ID,
+        ] {
+            let mut usb = [0u8; 64];
+            match device.get_feature(id) {
+                Ok(raw) => match bridge::usb_feature(&raw, bluetooth, &mut usb) {
+                    Some(n) => features.insert(&usb[..n]),
+                    None => log!("feature {id:#04x}: unexpected reply"),
+                },
+                Err(e) => log!("feature {id:#04x} failed: {e}"),
+            }
+        }
+
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue::default()),
+            ready: Condvar::new(),
+            stop: AtomicBool::new(false),
+        });
+        let writer = {
+            let (shared, info) = (shared.clone(), info.clone());
+            std::thread::Builder::new()
+                .name("senso-writer".into())
+                .spawn(move || writer(&info, &shared))?
+        };
+        let sink = {
+            let shared = shared.clone();
+            Box::new(move |report: &[u8]| shared.push(report))
+        };
+        let pad = match VirtualPad::create(features, sink) {
+            Ok(p) => p,
+            Err(e) => {
+                stop(&shared, writer);
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            pad,
+            shared,
+            writer: Some(writer),
+        })
+    }
+}
+
+fn stop(shared: &Shared, thread: JoinHandle<()>) {
+    shared.stop.store(true, Ordering::Release);
+    shared.ready.notify_all();
+    let _ = thread.join();
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Some(t) = self.writer.take() {
+            stop(&self.shared, t);
+        }
+    }
+}
+
+fn writer(info: &DeviceInfo, shared: &Shared) {
+    let device = match HidDevice::open(info) {
+        Ok(d) => d,
+        Err(e) => {
+            log!("controller {}: cannot open for output: {e}", info.serial);
+            return;
+        }
+    };
+    let bluetooth = info.transport == Transport::Bluetooth;
+    let mut out = vec![0u8; info.output_len.max(output::BT_LEN)];
+    let mut bt = [0u8; output::BT_LEN];
+    let mut seq = 0u8;
+    let mut failures = 0u32;
+    loop {
+        let report = {
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if shared.stop.load(Ordering::Acquire) {
+                    return;
+                }
+                if q.dropped > 0 {
+                    log!(
+                        "controller {}: {} output reports dropped",
+                        info.serial,
+                        q.dropped
+                    );
+                    q.dropped = 0;
+                }
+                if let Some(r) = q.reports.pop_front() {
+                    break r;
+                }
+                q = shared
+                    .ready
+                    .wait_timeout(q, Duration::from_millis(500))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        };
+        // Windows wants every write padded to the collection's output
+        // length: 547 bytes on Bluetooth, 48 on USB.
+        let len = info.output_len;
+        out[..len].fill(0);
+        if bluetooth {
+            if output::usb_to_bt(&report, seq, &mut bt).is_none() {
+                continue;
+            }
+            seq = (seq + 1) & 0x0F;
+            out[..output::BT_LEN].copy_from_slice(&bt);
+        } else {
+            if report.first() != Some(&output::USB_ID) {
+                continue;
+            }
+            let n = report.len().min(len);
+            out[..n].copy_from_slice(&report[..n]);
+        }
+        match device.write(&out[..len]) {
+            Ok(()) => failures = 0,
+            Err(e) => {
+                failures += 1;
+                if failures == 1 {
+                    log!("controller {}: output write failed: {e}", info.serial);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared() -> Shared {
+        Shared {
+            queue: Mutex::new(Queue::default()),
+            ready: Condvar::new(),
+            stop: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn identical_reports_are_dropped() {
+        let s = shared();
+        s.push(&[2, 1]);
+        s.push(&[2, 1]);
+        s.push(&[2, 2]);
+        s.push(&[2, 1]);
+        let q = s.queue.lock().unwrap();
+        assert_eq!(q.reports.len(), 3);
+    }
+
+    #[test]
+    fn queue_is_bounded() {
+        let s = shared();
+        for i in 0..(QUEUE_MAX as u8 + 5) {
+            s.push(&[2, i]);
+        }
+        let q = s.queue.lock().unwrap();
+        assert_eq!(q.reports.len(), QUEUE_MAX);
+        assert_eq!(q.dropped, 5);
+        assert_eq!(q.reports[0], [2, 5]);
+    }
+}
