@@ -42,6 +42,10 @@ public sealed partial class ProfilesPage : Page
         DeleteButton.Visibility = GameFields.Visibility;
         AntiCheatSwitch.Visibility = GameFields.Visibility;
         AntiCheatHint.Visibility = GameFields.Visibility;
+        // The default's mode is the switch on the Dispositivi page: one
+        // place to change it.
+        ModeBox.Visibility = GameFields.Visibility;
+        DefaultHint.Visibility = IsDefault ? Visibility.Visible : Visibility.Collapsed;
         RenameBox.Text = _selected;
         ExeBox.Text = string.Join("; ", ProfileStore.Exes(_selected));
 

@@ -19,6 +19,14 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1100, 760));
+        // Taskbar, Alt+Tab and title bar show the app's own icon.
+        var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "Senso.ico");
+        if (File.Exists(icon))
+        {
+            AppWindow.SetIcon(icon);
+        }
+        AppIcon.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(
+            new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Senso.png")));
         ApplyTheme();
         AppSettings.ThemeChanged += ApplyTheme;
         EngineClient.Start(DispatcherQueue);
@@ -103,6 +111,23 @@ public sealed partial class MainWindow : Window
     {
         ProfileStore.Editing = ProfileStore.ControllerKey(serial);
         Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "sticks");
+    }
+
+    /// <summary>
+    /// The pane follows the width (Auto: minimal below 641 epx, compact
+    /// below 1008, expanded above). Expanded opens it again after a narrow
+    /// spell closed it; minimal leaves the floating menu button a strip of
+    /// its own, above the page title.
+    /// </summary>
+    private void OnDisplayModeChanged(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args)
+    {
+        if (args.DisplayMode == NavigationViewDisplayMode.Expanded)
+        {
+            sender.IsPaneOpen = true;
+        }
+        ContentFrame.Margin = args.DisplayMode == NavigationViewDisplayMode.Minimal
+            ? new Thickness(0, 40, 0, 0)
+            : new Thickness(0);
     }
 
     private void ApplyTheme()

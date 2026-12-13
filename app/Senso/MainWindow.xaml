@@ -18,7 +18,10 @@
 
         <Grid x:Name="AppTitleBar" Padding="16,0,0,0">
             <StackPanel Orientation="Horizontal" Spacing="12">
-                <FontIcon FontSize="16" Glyph="&#xE7FC;" />
+                <Image
+                    x:Name="AppIcon"
+                    Width="16"
+                    Height="16" />
                 <TextBlock
                     VerticalAlignment="Center"
                     Style="{StaticResource CaptionTextBlockStyle}"
@@ -31,7 +34,9 @@
             Grid.Row="1"
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="True"
-            PaneDisplayMode="Left"
+            IsPaneToggleButtonVisible="True"
+            DisplayModeChanged="OnDisplayModeChanged"
+            PaneDisplayMode="Auto"
             ItemInvoked="OnItemInvoked"
             SelectionChanged="OnNavigate">
             <NavigationView.MenuItems>

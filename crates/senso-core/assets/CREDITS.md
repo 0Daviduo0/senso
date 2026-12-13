@@ -23,3 +23,10 @@ the `DS4` and `DualSense` OBJ models of
 (`HandheldCompanion/3DModels`), licensed
 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 The derived files are shared under the same licence: no commercial use.
+
+## App icon (`senso.ico`, `Senso.ico`, `Senso.png`)
+
+The "Video game" emoji, 3D style, of
+[Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft,
+[MIT](https://github.com/microsoft/fluentui-emoji/blob/main/LICENSE),
+Copyright (c) Microsoft Corporation. Scaled to the icon sizes by Senso.

@@ -40,7 +40,7 @@ public static class ControllerArt
         product is null ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
 
     /// <summary>The default applies to all controllers; a game profile to a game.</summary>
-    public static string Glyph(string key) => key == Services.ProfileStore.Default ? "" : "";
+    public static string Glyph(string key) => key == Services.ProfileStore.Default ? "\uE80F" : "";
 
     public static string WirePath(string product) => Path.Combine(Folder, Stem(product) + ".wire");
 }

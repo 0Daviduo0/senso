@@ -7,14 +7,9 @@
     <ScrollViewer>
         <StackPanel
             MaxWidth="1000"
-            Padding="36,24,36,36"
+            controls:Adaptive.Page="True"
             Spacing="16">
-            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Luce" />
-            <controls:ProfilePicker />
-            <TextBlock
-                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                Text="Il motore imposta la luce quando crea il controller virtuale o cambia profilo. Un gioco che usa la barra luminosa la cambia a sua volta. In passthrough il motore non scrive mai al controller."
-                TextWrapping="Wrap" />
+            <controls:PageHeader Title="Luce" />
 
             <Border
                 Padding="20"
@@ -29,6 +24,11 @@
                         OffContent="Lascia al gioco"
                         OnContent="Imposta"
                         Toggled="OnColorToggled" />
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource CaptionTextBlockStyle}"
+                        Text="Si applica quando nasce il controller virtuale o cambia il profilo. Un gioco che usa la barra luminosa la cambia a sua volta."
+                        TextWrapping="Wrap" />
                     <ColorPicker
                         x:Name="Picker"
                         HorizontalAlignment="Left"

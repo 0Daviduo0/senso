@@ -15,9 +15,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Version>0.0.1</Version>
+    <ApplicationIcon>Assets\Senso.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="Assets\Controllers\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Senso.ico;Assets\Senso.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />

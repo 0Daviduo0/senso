@@ -16,9 +16,8 @@ public sealed partial class GyroPage : Page
 {
     /// <summary>Full scale of the rate bars, in degrees per second.</summary>
     private const double RateScale = 360;
-    private const double BarHalf = 220;
-    /// <summary>Tilt at the edge of the level, in degrees.</summary>
-    private const double TiltScale = 45;
+    /// <summary>Half the width of a rate bar: up to 220, less on a narrow page.</summary>
+    private double _barHalf = 220;
     private static readonly TimeSpan CaptureTime = TimeSpan.FromSeconds(3);
     /// <summary>A capture with a faster rotation than this was not still.</summary>
     private const double StillDps = 4;
@@ -27,6 +26,9 @@ public sealed partial class GyroPage : Page
 
     private readonly Rectangle[] _bars = new Rectangle[3];
     private readonly TextBlock[] _values = new TextBlock[3];
+    private readonly Grid[] _heads = new Grid[3];
+    private readonly Canvas[] _tracks = new Canvas[3];
+    private readonly double[] _rates = new double[3];
     private string? _serial;
     private string _devices = "";
     private Motion? _last;
@@ -50,6 +52,15 @@ public sealed partial class GyroPage : Page
         {
             Rates.Children.Add(RateRow(i));
         }
+        Rates.SizeChanged += (_, e) =>
+        {
+            var half = Math.Floor(Math.Min(220, e.NewSize.Width / 2));
+            if (half != _barHalf && half > 0)
+            {
+                _barHalf = half;
+                SizeBars();
+            }
+        };
         Loaded += (_, _) =>
         {
             EngineClient.StatusChanged += OnStatus;
@@ -65,13 +76,13 @@ public sealed partial class GyroPage : Page
             ProfileStore.Changed -= ShowCalibration;
             ProfileStore.EditingChanged -= OnEditing;
         };
-        Place(0, 0);
+        SizeBars();
     }
 
     private UIElement RateRow(int i)
     {
         var panel = new StackPanel { Spacing = 4 };
-        var head = new Grid();
+        var head = _heads[i] = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
         head.Children.Add(new TextBlock { Text = AxisNames[i] });
         _values[i] = new TextBlock
         {
@@ -79,13 +90,10 @@ public sealed partial class GyroPage : Page
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
         };
         head.Children.Add(_values[i]);
-        head.Width = BarHalf * 2;
-        head.HorizontalAlignment = HorizontalAlignment.Left;
         panel.Children.Add(head);
-        var track = new Canvas { Width = BarHalf * 2, Height = 8, HorizontalAlignment = HorizontalAlignment.Left };
+        var track = _tracks[i] = new Canvas { Height = 8, HorizontalAlignment = HorizontalAlignment.Left };
         track.Children.Add(new Rectangle
         {
-            Width = BarHalf * 2,
             Height = 8,
             RadiusX = 4,
             RadiusY = 4,
@@ -97,7 +105,6 @@ public sealed partial class GyroPage : Page
             Height = 12,
             Fill = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
         });
-        Canvas.SetLeft(track.Children[1], BarHalf - 1);
         Canvas.SetTop(track.Children[1], -2);
         _bars[i] = new Rectangle
         {
@@ -221,16 +228,14 @@ public sealed partial class GyroPage : Page
         Track(m);
         for (var i = 0; i < 3; i++)
         {
-            var v = Math.Clamp(m.Dps[i] / RateScale, -1, 1) * BarHalf;
-            _bars[i].Width = Math.Abs(v);
-            Canvas.SetLeft(_bars[i], v < 0 ? BarHalf + v : BarHalf);
+            _rates[i] = m.Dps[i];
+            PlaceBar(i);
             _values[i].Text = $"{m.Dps[i]:0} °/s";
         }
         // Flat on a table the accelerometer reads 1 g on y.
         var (x, y, z) = (m.G[0], m.G[1], m.G[2]);
         var side = Math.Atan2(x, y) * 180 / Math.PI;
         var forward = Math.Atan2(z, y) * 180 / Math.PI;
-        Place(Math.Clamp(side / TiltScale, -1, 1), Math.Clamp(forward / TiltScale, -1, 1));
         TiltText.Text = $"Lato {side:0}° · avanti {forward:0}°";
 
         if (_capture is not null)
@@ -246,16 +251,24 @@ public sealed partial class GyroPage : Page
         }
     }
 
-    private void Place(double x, double y)
+    /// <summary>Fits the rate bars to <see cref="_barHalf"/>.</summary>
+    private void SizeBars()
     {
-        const double r = 90;
-        var len = Math.Sqrt(x * x + y * y);
-        if (len > 1)
+        for (var i = 0; i < 3; i++)
         {
-            (x, y) = (x / len, y / len);
+            _heads[i].Width = _barHalf * 2;
+            _tracks[i].Width = _barHalf * 2;
+            ((Rectangle)_tracks[i].Children[0]).Width = _barHalf * 2;
+            Canvas.SetLeft(_tracks[i].Children[1], _barHalf - 1);
+            PlaceBar(i);
         }
-        Canvas.SetLeft(Bubble, r + x * (r - 11) - 11);
-        Canvas.SetTop(Bubble, r + y * (r - 11) - 11);
+    }
+
+    private void PlaceBar(int i)
+    {
+        var v = Math.Clamp(_rates[i] / RateScale, -1, 1) * _barHalf;
+        _bars[i].Width = Math.Abs(v);
+        Canvas.SetLeft(_bars[i], v < 0 ? _barHalf + v : _barHalf);
     }
 
     private void ShowCalibration()

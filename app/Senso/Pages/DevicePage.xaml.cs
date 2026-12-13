@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Senso.Services;
@@ -26,6 +27,9 @@ public sealed partial class DevicePage : Page
         EngineBar.IsOpen = s is null;
         ModeCard.Visibility = s is null ? Visibility.Collapsed : Visibility.Visible;
         AntiCheatBar.IsOpen = s?.ForcedBy is not null;
+        // A closed InfoBar still takes the panel's spacing.
+        EngineBar.Visibility = EngineBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        AntiCheatBar.Visibility = AntiCheatBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
         if (s?.ForcedBy is { } ac)
         {
             AntiCheatBar.Title = $"Anti-cheat rilevato: {ac}";
@@ -106,13 +110,16 @@ public sealed partial class DevicePage : Page
             { } p when d.Charging => $"{p}% in carica",
             { } p => $"{p}%",
         };
-        var details = (name == d.Product ? "" : d.Product + " · ") + $"{link} · {battery}"
+        // Battery and signal have their icons on the right: the line under
+        // the name says only what no icon shows.
+        var details = (name == d.Product ? "" : d.Product + " · ") + link
             + (AppSettings.ShowReportRate ? $" · {d.Rate} report/s" : "")
             + (d.Virtual ? " · virtuale attivo" : "");
         var grid = new Grid { ColumnSpacing = 16 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Controls.Adaptive.SetWrapBelow(grid, 480);
         grid.Children.Add(new Image
         {
             Source = Controls.ControllerArt.Photo(d.Product),
@@ -121,23 +128,32 @@ public sealed partial class DevicePage : Page
             Stretch = Stretch.Uniform,
             VerticalAlignment = VerticalAlignment.Center,
         });
-        var text = new StackPanel { Spacing = 2 };
-        text.Children.Add(new TextBlock { Text = name, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock
+        {
+            Text = name,
+            Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
         text.Children.Add(new TextBlock
         {
             Text = details,
+            TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
         });
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
-        var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, VerticalAlignment = VerticalAlignment.Center };
+
+        // Status icons, then the actions: one block that drops under the
+        // name on a narrow page.
+        var side = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, VerticalAlignment = VerticalAlignment.Center };
         if (d.Signal is { } bars)
         {
-            var signal = new Controls.SignalIcon(bars);
+            var signal = new Controls.SignalIcon(bars) { VerticalAlignment = VerticalAlignment.Center };
             ToolTipService.SetToolTip(signal, Controls.SignalIcon.Describe(bars));
-            status.Children.Add(signal);
+            side.Children.Add(signal);
         }
-        var icon = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var icon = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         icon.Children.Add(new TextBlock
         {
             Text = d.Battery is { } level ? $"{level}%" : "?",
@@ -146,22 +162,22 @@ public sealed partial class DevicePage : Page
         });
         icon.Children.Add(new Controls.BatteryIcon(d.Battery, d.Charging));
         ToolTipService.SetToolTip(icon, battery);
-        status.Children.Add(icon);
-        Grid.SetColumn(status, 2);
-        grid.Children.Add(status);
+        side.Children.Add(icon);
 
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        var rename = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 } };
+        var rename = new Button { Content = new FontIcon { Glyph = "\uE8AC", FontSize = 16 } };
         ToolTipService.SetToolTip(rename, "Rinomina");
+        AutomationProperties.SetName(rename, "Rinomina");
         rename.Click += async (_, _) => await Rename(d.Serial, d.Product);
         actions.Children.Add(rename);
-        var settings = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 } };
+        var settings = new Button { Content = new FontIcon { Glyph = "\uE713", FontSize = 16 } };
         ToolTipService.SetToolTip(settings, "Impostazioni di questo controller");
+        AutomationProperties.SetName(settings, "Impostazioni di questo controller");
         settings.Click += (_, _) => MainWindow.Instance?.EditController(d.Serial);
         actions.Children.Add(settings);
-        Grid.SetColumn(actions, 3);
-        grid.Children.Add(actions);
+        side.Children.Add(actions);
+        Grid.SetColumn(side, 2);
+        grid.Children.Add(side);
         return new Border
         {
             Padding = new Thickness(20, 16, 20, 16),

@@ -28,12 +28,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_OVERLAPPED,
 };
 
-use crate::engine::{DeviceStatus, Engine};
+use crate::engine::{DeviceStatus, Engine, HOLD_OFF, HOLD_SHOW};
 use crate::hotplug::Hotplug;
 use crate::icon::{self, Icon};
 use crate::ipc::{self, IpcState, json_str};
 use crate::log::log;
-use crate::overlay::Overlay;
+use crate::overlay::{Art, Notice, Overlay};
 use crate::profiles::{self, Active, ProfileDir};
 use crate::settings::Settings;
 use crate::win::{Notifier, WM_APP_DEVICES, WM_APP_STATUS, WM_APP_TRAY, wide};
@@ -53,6 +53,10 @@ const LOW_BATTERY: [u8; 3] = [20, 10, 5];
 
 /// Bluetooth signal, in bars of four, that shows a warning.
 const WEAK_SIGNAL: u8 = 1;
+
+/// Segoe Fluent Icons glyphs of the messages without a controller.
+const GLYPH_GAME: char = '\u{E7FC}';
+const GLYPH_SHIELD: char = '\u{EA18}';
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
@@ -82,6 +86,8 @@ struct App {
     low_battery: HashMap<String, u8>,
     /// Controllers already warned about a weak Bluetooth signal.
     weak_signal: HashSet<String>,
+    /// Controllers seen charging, to tell when the charge completes.
+    charging: HashSet<String>,
 }
 
 /// Runs the engine until the user picks "Exit" or the session ends.
@@ -144,6 +150,7 @@ pub fn run() -> i32 {
             ipc: Arc::new(IpcState::default()),
             low_battery: HashMap::new(),
             weak_signal: HashSet::new(),
+            charging: HashSet::new(),
         });
         let app = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
@@ -186,14 +193,23 @@ impl App {
         }
     }
 
-    fn notify(&mut self, title: &str, body: &str) {
-        self.notify_with(title, body, None);
+    /// Shows a message with a glyph of the icon font.
+    fn notify(&mut self, title: &str, body: &str, glyph: char) {
+        self.show(title, body, Art::Glyph(glyph));
     }
 
     /// Shows a message with the picture of a controller model.
-    fn notify_with(&mut self, title: &str, body: &str, picture: Option<Model>) {
+    fn notify_with(&mut self, title: &str, body: &str, model: Model) {
+        self.show(title, body, Art::Controller(model));
+    }
+
+    fn show(&mut self, title: &str, body: &str, art: Art) {
         if let Some(o) = &mut self.overlay {
-            o.show(title, body, picture);
+            o.show(Notice {
+                title: title.into(),
+                body: body.into(),
+                art,
+            });
         }
     }
 
@@ -269,11 +285,16 @@ impl App {
                     Some(f) => self.notify(
                         &format!("Anti-cheat: {}", anticheat::product(f)),
                         "Passthrough finché il gioco resta aperto",
+                        GLYPH_SHIELD,
                     ),
-                    None => self.notify("Anti-cheat chiuso", &format!("{name} · {mode}")),
+                    None => self.notify(
+                        "Anti-cheat chiuso",
+                        &format!("{name} · {mode}"),
+                        GLYPH_SHIELD,
+                    ),
                 }
             } else if p.profile != a.profile || p.virtual_mode != a.virtual_mode {
-                self.notify(&format!("Profilo: {name}"), mode);
+                self.notify(&format!("Profilo: {name}"), mode, GLYPH_GAME);
             }
         }
         if prev.is_none_or(|p| p.profile != a.profile) {
@@ -325,9 +346,28 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        let statuses = self.engine.statuses();
+        // The power-off countdown first: the message that the controller
+        // turned off follows it.
+        if let Some(o) = &mut self.overlay {
+            match statuses.iter().find_map(|s| s.power_hold.map(|t| (s, t))) {
+                Some((s, since)) => o.countdown(
+                    &format!("Spegnimento di {}", s.product),
+                    "Rilascia il tasto PS per annullare",
+                    since + HOLD_SHOW,
+                    since + HOLD_OFF,
+                ),
+                None => o.end_countdown(),
+            }
+        }
+        for (title, body, model) in self.engine.take_events() {
+            self.notify_with(&title, &body, model);
+        }
+
         let mut warn = Vec::new();
         let mut weak = Vec::new();
-        for s in self.engine.statuses() {
+        let mut charged = Vec::new();
+        for s in statuses {
             // Warn once at one bar; warn again only after it got good.
             match s.signal {
                 Some(b) if b <= WEAK_SIGNAL => {
@@ -351,11 +391,26 @@ impl App {
                         warn.push((s.product.clone(), s.model, p));
                     }
                 }
-                Some(Battery::Charging(_) | Battery::Full) => {
+                Some(Battery::Charging(_)) => {
                     self.low_battery.remove(&s.serial);
+                    self.charging.insert(s.serial.clone());
+                }
+                Some(Battery::Full) => {
+                    self.low_battery.remove(&s.serial);
+                    // Only a charge seen happening: not a full controller
+                    // that was just plugged in.
+                    if self.charging.remove(&s.serial) {
+                        charged.push((s.product.clone(), s.model));
+                    }
                 }
                 _ => {}
             }
+            if !matches!(s.battery, Some(Battery::Charging(_) | Battery::Full)) {
+                self.charging.remove(&s.serial);
+            }
+        }
+        for (name, model) in charged {
+            self.notify_with("Carica completata", &format!("{name} · 100%"), model);
         }
         for (name, model, p) in warn {
             let title = if p <= 5 {
@@ -363,13 +418,13 @@ impl App {
             } else {
                 "Batteria scarica"
             };
-            self.notify_with(title, &format!("{name} · {p}%"), Some(model));
+            self.notify_with(title, &format!("{name} · {p}%"), model);
         }
         for (name, model) in weak {
             self.notify_with(
                 "Segnale Bluetooth debole",
                 &format!("{name} · avvicinalo al PC o usa il cavo"),
-                Some(model),
+                model,
             );
         }
         self.publish_status();
@@ -408,9 +463,6 @@ impl App {
 
     fn rescan(&mut self) {
         let retry = self.engine.rescan();
-        for (title, body, model) in self.engine.take_events() {
-            self.notify_with(&title, &body, Some(model));
-        }
         self.refresh();
         if retry {
             // SAFETY: timer owned by this window.

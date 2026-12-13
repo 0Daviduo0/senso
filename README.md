@@ -53,7 +53,7 @@ cargo run --release -p senso-core -- --console # con log nel terminale
 
 Il log sta in `%LOCALAPPDATA%\Senso\logs\core.log`. Dal menu della tray: profilo attivo, "DualSense virtuale" (modalità predefinita), "Apri Senso" ed "Esci".
 
-I messaggi del motore (cambio profilo, anti-cheat, controller collegato, batteria scarica) compaiono in un overlay proprio in basso a destra, perché le notifiche di Windows possono essere disattivate.
+I messaggi del motore (cambio profilo, anti-cheat, controller collegato, scollegato o spento, batteria scarica, carica completata, segnale Bluetooth debole, controller virtuale non riuscito) compaiono in un overlay proprio in basso a destra, perché le notifiche di Windows possono essere disattivate. Tenendo premuto il tasto PS di un controller Bluetooth, dopo 5 secondi l'overlay mostra il conto alla rovescia dello spegnimento.
 
 ### DualSense virtuale
 

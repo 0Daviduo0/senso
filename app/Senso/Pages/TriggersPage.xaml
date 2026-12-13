@@ -7,14 +7,9 @@
     <ScrollViewer>
         <StackPanel
             MaxWidth="1000"
-            Padding="36,24,36,36"
+            controls:Adaptive.Page="True"
             Spacing="16">
-            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Trigger" />
-            <controls:ProfilePicker />
-            <TextBlock
-                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                Text="Valgono con il controller virtuale. Le modifiche arrivano al motore entro un secondo, anche a gioco aperto."
-                TextWrapping="Wrap" />
+            <controls:PageHeader Title="Trigger" />
             <controls:TriggerEditor Side="l2" Title="L2" />
             <controls:TriggerEditor Side="r2" Title="R2" />
         </StackPanel>

@@ -2,11 +2,12 @@
 <Page
     x:Class="Senso.Pages.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Senso.Controls">
     <ScrollViewer>
         <StackPanel
             MaxWidth="1000"
-            Padding="36,24,36,36"
+            controls:Adaptive.Page="True"
             Spacing="16">
             <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Impostazioni" />
 
@@ -78,10 +79,10 @@
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         Text="Impostazioni e profili sono file di testo in %LOCALAPPDATA%\Senso: si possono anche modificare a mano."
                         TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
+                    <controls:WrapRow>
                         <Button Click="OnOpenFolder" Content="Apri la cartella" />
                         <Button Click="OnOpenLog" Content="Apri il log del motore" />
-                    </StackPanel>
+                    </controls:WrapRow>
                 </StackPanel>
             </Border>
 
