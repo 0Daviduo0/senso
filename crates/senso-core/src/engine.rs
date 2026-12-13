@@ -191,7 +191,7 @@ impl Engine {
     }
 
     /// Overlay messages gathered since the last call.
-    pub fn take_events(&mut self) -> Vec<Event> {
+    pub fn take_events(&self) -> Vec<Event> {
         std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
@@ -199,8 +199,12 @@ impl Engine {
     pub fn live(&self) -> Vec<(String, Arc<LiveValues>)> {
         self.slots
             .values()
-            .filter(|s| lock(&s.status).connected)
-            .map(|s| (lock(&s.status).serial.clone(), s.live.clone()))
+            .filter_map(|s| {
+                let status = lock(&s.status);
+                status
+                    .connected
+                    .then(|| (status.serial.clone(), s.live.clone()))
+            })
             .collect()
     }
 
@@ -548,8 +552,8 @@ fn reader(info: DeviceInfo, ctx: &Reader) -> Exit {
     if bluetooth {
         request_full(&device);
     }
-    let _mmcss = MmcssGuard::games();
-    if _mmcss.is_none() {
+    let mmcss = MmcssGuard::games();
+    if mmcss.is_none() {
         log!("MMCSS unavailable, reading at normal priority");
     }
     log!("controller {}: reading", info.serial);

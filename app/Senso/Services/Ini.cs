@@ -127,9 +127,6 @@ public static class Ini
         return percent ? n / 100 : n;
     }
 
-    public static string Percent(double v) =>
-        (Math.Round(v * 1000) / 10).ToString(CultureInfo.InvariantCulture) + "%";
-
     public static string Number(double v) =>
         Math.Round(v, 2).ToString(CultureInfo.InvariantCulture);
 }

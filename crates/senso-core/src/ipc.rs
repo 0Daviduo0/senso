@@ -47,6 +47,16 @@ impl IpcState {
     }
 }
 
+/// Three values as a JSON array with two decimals, written in place.
+struct Triple([f32; 3]);
+
+impl std::fmt::Display for Triple {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [a, b, c] = self.0;
+        write!(f, "[{a:.2},{b:.2},{c:.2}]")
+    }
+}
+
 /// `s` as a JSON string literal.
 pub fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -139,22 +149,25 @@ fn write_all(pipe: &Handle, data: &[u8]) -> bool {
 
 fn serve(pipe: &Handle, state: &IpcState) {
     let mut last_status = String::new();
-    let mut status_at = Instant::now() - Duration::from_secs(10);
+    // Long enough ago that the first status goes out at once; `checked_sub`
+    // because an `Instant` cannot go back past the system's start.
+    let mut status_at = Instant::now()
+        .checked_sub(Duration::from_secs(10))
+        .unwrap_or_else(Instant::now);
     let mut last_live: Vec<(String, [u8; 6], [u8; 6])> = Vec::new();
     let mut last_motion: Vec<(String, crate::engine::Motion)> = Vec::new();
     let mut out = String::new();
     loop {
         out.clear();
-        let status = state
-            .status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if status != last_status || status_at.elapsed() >= Duration::from_secs(1) {
-            out.push_str(&status);
-            out.push('\n');
-            last_status = status;
-            status_at = Instant::now();
+        {
+            // Compared under the lock: no copy unless it goes out.
+            let status = state.status.lock().unwrap_or_else(|e| e.into_inner());
+            if *status != last_status || status_at.elapsed() >= Duration::from_secs(1) {
+                out.push_str(&status);
+                out.push('\n');
+                last_status.clone_from(&status);
+                status_at = Instant::now();
+            }
         }
         let live = state.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
         last_live.retain(|(s, _, _)| live.iter().any(|(l, _)| l == s));
@@ -182,14 +195,13 @@ fn serve(pipe: &Handle, state: &IpcState) {
                 Some(k) => k.1 = m,
                 None => last_motion.push((serial.clone(), m)),
             }
-            let f = |v: [f32; 3]| format!("[{:.2},{:.2},{:.2}]", v[0], v[1], v[2]);
             let _ = writeln!(
                 out,
                 "{{\"type\":\"motion\",\"serial\":{},\"raw\":{:?},\"dps\":{},\"g\":{},\"bias\":{:?},\"userBias\":{}}}",
                 json_str(serial),
                 m.raw_gyro,
-                f(m.dps),
-                f(m.g),
+                Triple(m.dps),
+                Triple(m.g),
                 m.bias,
                 m.user_bias
             );

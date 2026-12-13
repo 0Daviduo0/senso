@@ -245,7 +245,9 @@ fn dump(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
 
     let start = Instant::now();
     let mut window = Instant::now();
-    let mut last_print = Instant::now() - Duration::from_secs(1);
+    let mut last_print = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
     let (mut count, mut rate, mut crc_errors, mut simple) = (0u32, 0u32, 0u32, 0u32);
     let mut buf = vec![0u8; d.info.input_len];
     let mut stdout = io::stdout().lock();

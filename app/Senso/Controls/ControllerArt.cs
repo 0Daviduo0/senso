@@ -28,17 +28,6 @@ public static class ControllerArt
         return image;
     }
 
-    // For x:Bind in the sidebar picker: a photo for a controller, an icon
-    // for the default and the game profiles.
-    public static Microsoft.UI.Xaml.Media.ImageSource? PhotoOrNone(string? product) =>
-        product is null ? null : Photo(product);
-
-    public static Microsoft.UI.Xaml.Visibility ShowIf(string? product) =>
-        product is null ? Microsoft.UI.Xaml.Visibility.Collapsed : Microsoft.UI.Xaml.Visibility.Visible;
-
-    public static Microsoft.UI.Xaml.Visibility HideIf(string? product) =>
-        product is null ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
-
     /// <summary>The default applies to all controllers; a game profile to a game.</summary>
     public static string Glyph(string key) => key == Services.ProfileStore.Default ? "\uE80F" : "";
 

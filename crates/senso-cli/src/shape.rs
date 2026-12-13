@@ -113,7 +113,9 @@ pub fn preview(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
     let mut shaper = load_shaper();
     let start = Instant::now();
     let mut reload = Instant::now();
-    let mut last_print = Instant::now() - Duration::from_secs(1);
+    let mut last_print = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
     let mut buf = vec![0u8; d.info.input_len];
     let mut usb = [0u8; input::USB_LEN];
     let mut stdout = io::stdout().lock();

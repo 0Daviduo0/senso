@@ -54,8 +54,8 @@ impl ShapeStore {
     }
 
     pub fn publish(&self, active: &Active) {
-        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        *current = Current {
+        // Built before taking the lock, so readers wait only for the swap.
+        let next = Current {
             base: Published::new(&active.base),
             controllers: active
                 .controllers
@@ -63,6 +63,7 @@ impl ShapeStore {
                 .map(|(serial, t)| (serial.clone(), Published::new(t)))
                 .collect(),
         };
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = next;
         self.generation.fetch_add(1, Ordering::Release);
     }
 
