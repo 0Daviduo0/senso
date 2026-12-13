@@ -133,6 +133,10 @@ impl Link {
         } else {
             None
         };
+        if haptics.is_some() {
+            // The pad brings a speaker: keep Windows' default output.
+            crate::default_output::guard();
+        }
         let pad = match VirtualPad::create(features, sink, haptics.as_ref().map(Haptics::sink)) {
             Ok(p) => p,
             Err(e) => {

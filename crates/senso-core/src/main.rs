@@ -16,6 +16,7 @@
 #![windows_subsystem = "windows"]
 
 mod anticheat;
+mod default_output;
 mod engine;
 mod forward;
 mod haptics;
@@ -65,5 +66,6 @@ fn main() {
 
     std::panic::set_hook(Box::new(|info| log!("panic: {info}")));
     log!("senso-core {} started", env!("CARGO_PKG_VERSION"));
+    default_output::start();
     std::process::exit(tray::run());
 }
