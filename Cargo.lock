@@ -14,7 +14,9 @@ dependencies = [
 name = "senso-core"
 version = "0.0.1"
 dependencies = [
+ "senso-hid",
  "senso-proto",
+ "windows-sys",
 ]
 
 [[package]]

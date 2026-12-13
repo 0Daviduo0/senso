@@ -68,19 +68,27 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
 ### Fase 1 — `senso-proto` + diagnostica ✅
 - `senso-proto` (`no_std`): input USB/BT (ridotto e completo) con verifica CRC, output con flag, effetti trigger (off, feedback, weapon, vibration, raw), traduzione USB `0x02` → BT `0x31`, feature `0x05`/`0x09`/`0x20`.
 - `senso-hid`: enumerazione via CfgMgr32, apertura condivisa, overlapped I/O con timeout, feature report.
-- `senso` CLI: `list`, `info`, `dump`, `light`, `trigger`, `rumble`, `reset`.
+- CLI `sensoctl`: `list`, `info`, `dump`, `light`, `trigger`, `rumble`, `reset`. Si chiamava `senso`, ma su Windows `senso.exe` e `Senso.exe` sono lo stesso file.
 - Verificato su un DualSense reale via Bluetooth:
   - circa 720 report/s, zero errori CRC;
   - barra luminosa, LED giocatore, trigger (feedback e weapon) e vibrazione rispondono;
   - offset dei trigger confermati: byte USB 11 (destro) e 22 (sinistro).
 - Da verificare via USB quando servirà (lunghezza dell'output report USB).
-- Nota: se HidHide ha residui di altri programmi, il controller risulta "Accesso negato" e `senso list` non lo trova. Va controllato con `HidHideCLI --dev-list`.
+- Nota: se HidHide ha residui di altri programmi, il controller risulta "Accesso negato" e `sensoctl list` non lo trova. Va controllato con `HidHideCLI --dev-list`.
 
-### Fase 2 — Motore in passthrough
-- Enumerazione e hot-plug: `CM_Register_Notification`, distinzione USB/BT, riconnessione automatica.
-- Thread di lettura con overlapped I/O, priorità MMCSS "Games", zero allocazioni.
-- Tray: batteria, stato connessione, modalità attiva.
-- **Regola**: in passthrough il motore **non scrive** output mentre un gioco usa il pad. Scrive solo un colore di riposo quando nessuno lo usa, se l'utente lo vuole.
+### Fase 2 — Motore in passthrough ✅
+- Rilevamento con `CM_Register_Notification` sulla classe HID. Le raffiche di notifiche sono raggruppate in un unico rescan dopo 300 ms. Un lettore che fallisce subito riparte dopo 2 s.
+- Un thread di lettura per controller, con priorità MMCSS "Games", overlapped I/O e niente allocazioni nel ciclo. Su Bluetooth, se arrivano report ridotti o c'è silenzio, chiede di nuovo i report completi.
+- **Il motore non scrive mai al controller in questa modalità.**
+- Tray:
+  - icona disegnata con il glifo "Game" di Segoe Fluent Icons, bianca o nera secondo il tema della taskbar, attenuata se non c'è nessun controller;
+  - tooltip e menu con modello, collegamento e batteria; menu scuro nativo; voci "Apri Senso" ed "Esci";
+  - l'icona torna da sola se Explorer si riavvia.
+- Una sola istanza per sessione, log in `%LOCALAPPDATA%\Senso\logs\core.log`, `--console` per la diagnostica.
+- Verificato:
+  - Bluetooth: 600-750 report/s;
+  - riconnessione dopo un riavvio del dispositivo HID in circa 0,45 s;
+  - build release: 0,36% di un core, 2,7 MB di memoria privata, eseguibile da 208 KB.
 
 ### Fase 3 — Pad virtuale (nucleo del progetto)
 - Server USB/IP 1.1.1 in-process su `127.0.0.1`: `OP_REQ_DEVLIST`, `OP_REQ_IMPORT`, `CMD_SUBMIT`/`RET_SUBMIT`, `CMD_UNLINK`. Prima versione **solo HID**, senza interfacce audio.

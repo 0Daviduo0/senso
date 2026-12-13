@@ -1,4 +1,4 @@
-//! `senso`: diagnostic command line for the DualSense.
+//! `sensoctl`: diagnostic command line for the DualSense.
 //!
 //! Talks to the controller directly through HID, without the engine. Useful
 //! to check the protocol layer on real hardware over USB and Bluetooth.
@@ -15,23 +15,23 @@ use senso_proto::output::{self, Output, PLAYER_PATTERNS, Rgb};
 use senso_proto::trigger::{EFFECT_LEN, TriggerEffect};
 
 const USAGE: &str = "\
-senso - DualSense diagnostics
+sensoctl - DualSense diagnostics
 
 USAGE:
-  senso list
-  senso info
-  senso dump [--seconds N] [--raw N]
-  senso light <R G B | #RRGGBB> [--player 1-5]
-  senso trigger <left|right|both> off
-  senso trigger <left|right|both> feedback <position 0-9> <strength 1-8>
-  senso trigger <left|right|both> weapon <start 2-7> <end 3-8> <strength 1-8>
-  senso trigger <left|right|both> vibration <position 0-9> <amplitude 1-8> <hz 1-255>
-  senso trigger <left|right|both> raw <11 hex bytes>
-  senso rumble <left 0-255> <right 0-255> [--ms N]
-  senso reset
+  sensoctl list
+  sensoctl info
+  sensoctl dump [--seconds N] [--raw N]
+  sensoctl light <R G B | #RRGGBB> [--player 1-5]
+  sensoctl trigger <left|right|both> off
+  sensoctl trigger <left|right|both> feedback <position 0-9> <strength 1-8>
+  sensoctl trigger <left|right|both> weapon <start 2-7> <end 3-8> <strength 1-8>
+  sensoctl trigger <left|right|both> vibration <position 0-9> <amplitude 1-8> <hz 1-255>
+  sensoctl trigger <left|right|both> raw <11 hex bytes>
+  sensoctl rumble <left 0-255> <right 0-255> [--ms N]
+  sensoctl reset
 
 Options for every command except list:
-  --device N    use the N-th controller from `senso list` (default 0)
+  --device N    use the N-th controller from `sensoctl list` (default 0)
 ";
 
 type Result<T> = std::result::Result<T, String>;
@@ -376,7 +376,7 @@ fn trigger(d: &mut HidDevice, args: Vec<String>) -> Result<()> {
     if params.len() != expected {
         return Err(format!("`{kind}` takes {expected} values"));
     }
-    let effect = effect.map_err(|_| "value out of range, see `senso help`".to_string())?;
+    let effect = effect.map_err(|_| "value out of range, see `sensoctl help`".to_string())?;
     let (left, right) = match side.as_str() {
         "left" => (Some(effect), None),
         "right" => (None, Some(effect)),

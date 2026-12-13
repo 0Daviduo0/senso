@@ -2,7 +2,7 @@
 
 Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetooth.
 
-> Stato: **fase 1**: protocollo e strumento diagnostico `senso`, verificati su hardware reale. Il motore e il pad virtuale arrivano nelle fasi successive. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
+> Stato: **fase 2**. Il motore gira in tray in modalità passthrough: segue i controller che si collegano e scollegano e ne mostra lo stato senza mai scrivere al controller. Protocollo e strumento diagnostico `sensoctl` sono verificati su hardware reale. Pad virtuale e zone morte arrivano nelle fasi successive. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
 
 ## Obiettivi
 
@@ -29,8 +29,8 @@ Per i giochi con anti-cheat kernel c'è la modalità **passthrough**: nessun dis
 |---|---|
 | `crates/senso-proto` | Protocollo DualSense: report, CRC, effetti dei trigger. Niente I/O |
 | `crates/senso-hid` | Accesso HID Win32: enumerazione, lettura, scrittura, feature report |
-| `crates/senso-core` | Motore: I/O HID, elaborazione, pad virtuale, tray |
-| `crates/senso-cli` | Strumento diagnostico `senso` |
+| `crates/senso-core` | Motore in tray: rilevamento dei controller, lettura ad alta priorità, stato. In seguito pad virtuale ed elaborazione |
+| `crates/senso-cli` | Strumento diagnostico `sensoctl` |
 | `app/Senso` | Interfaccia WinUI 3 (.NET 10, Windows App SDK) |
 | `docs/PLAN.md` | Piano e decisioni |
 
@@ -43,16 +43,26 @@ cargo build --release
 dotnet build app/Senso -c Release
 ```
 
+## Motore
+
+```powershell
+cargo run --release -p senso-core              # in tray
+cargo run --release -p senso-core -- --console # con log nel terminale
+```
+
+Il log sta in `%LOCALAPPDATA%\Senso\logs\core.log`. Dal menu della tray: "Apri Senso" ed "Esci".
+
 ## Strumento diagnostico
 
 ```powershell
-cargo run --release -p senso-cli -- list      # controller trovati
-cargo run --release -p senso-cli -- info      # firmware, MAC, batteria
-cargo run --release -p senso-cli -- dump      # input in tempo reale
-cargo run --release -p senso-cli -- light "#FF0078" --player 1
-cargo run --release -p senso-cli -- trigger right feedback 0 8
-cargo run --release -p senso-cli -- trigger left weapon 2 6 8
-cargo run --release -p senso-cli -- reset
+cargo build --release -p senso-cli   # crea target\release\sensoctl.exe
+sensoctl list      # controller trovati
+sensoctl info      # firmware, MAC, batteria
+sensoctl dump      # input in tempo reale
+sensoctl light "#FF0078" --player 1
+sensoctl trigger right feedback 0 8
+sensoctl trigger left weapon 2 6 8
+sensoctl reset
 ```
 
 ## Riferimenti

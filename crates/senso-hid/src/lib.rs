@@ -31,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResultEx, OVERLAPPED};
 use windows_sys::Win32::System::Threading::CreateEventW;
-use windows_sys::core::GUID;
+pub use windows_sys::core::GUID;
 
 /// Bluetooth classic HID service class id, present in Bluetooth HID paths.
 const BT_HID_SERVICE: &str = "{00001124-0000-1000-8000-00805f9b34fb}";
@@ -256,9 +256,18 @@ impl Event {
     }
 }
 
+/// Device interface class of HID collections, for arrival notifications.
+pub fn hid_guid() -> GUID {
+    // SAFETY: HidD_GetHidGuid only fills the GUID.
+    unsafe {
+        let mut guid: GUID = std::mem::zeroed();
+        HidD_GetHidGuid(&mut guid);
+        guid
+    }
+}
+
 fn hid_interface_paths() -> io::Result<Vec<String>> {
-    let mut guid: GUID = unsafe { std::mem::zeroed() };
-    unsafe { HidD_GetHidGuid(&mut guid) };
+    let guid = hid_guid();
     loop {
         let mut len = 0u32;
         let cr = unsafe {
