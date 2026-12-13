@@ -18,6 +18,13 @@ public static class AppSettings
         }
     }
 
+    /// <summary>Show input reports per second on the device cards. Off by default.</summary>
+    public static bool ShowReportRate
+    {
+        get => Ini.Get(Ini.ReadFile(Paths.App), "report_rate") == "1";
+        set => Ini.SetInFile(Paths.App, "report_rate", value ? "1" : null);
+    }
+
     public static ElementTheme ElementTheme => Theme switch
     {
         "light" => ElementTheme.Light,

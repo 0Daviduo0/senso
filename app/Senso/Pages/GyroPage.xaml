@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Senso.Pages.GyroPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Senso.Controls">
+    <ScrollViewer>
+        <StackPanel
+            MaxWidth="1000"
+            Padding="36,24,36,36"
+            Spacing="16">
+            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Giroscopio" />
+            <controls:ProfilePicker />
+            <TextBlock
+                x:Name="NoMotion"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                TextWrapping="Wrap" />
+
+            <Border
+                x:Name="PreviewCard"
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <Grid ColumnSpacing="32" RowSpacing="20">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid Grid.ColumnSpan="2">
+                        <controls:WireframeView x:Name="Wireframe" Height="280" />
+                        <Button
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            Click="OnRecenter"
+                            Content="Ricentra"
+                            ToolTipService.ToolTip="Rimette il controller dritto davanti a te" />
+                    </Grid>
+                    <StackPanel Grid.Row="1" Spacing="8">
+                        <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="Inclinazione" />
+                        <Canvas
+                            x:Name="Level"
+                            Width="180"
+                            Height="180">
+                            <Ellipse
+                                Width="180"
+                                Height="180"
+                                Fill="{ThemeResource ControlFillColorDefaultBrush}"
+                                Stroke="{ThemeResource ControlStrokeColorDefaultBrush}" />
+                            <Ellipse
+                                Canvas.Left="60"
+                                Canvas.Top="60"
+                                Width="60"
+                                Height="60"
+                                Stroke="{ThemeResource ControlStrokeColorDefaultBrush}" />
+                            <Line
+                                Stroke="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                X1="90"
+                                X2="90"
+                                Y1="0"
+                                Y2="180" />
+                            <Line
+                                Stroke="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                X1="0"
+                                X2="180"
+                                Y1="90"
+                                Y2="90" />
+                            <Ellipse
+                                x:Name="Bubble"
+                                Width="22"
+                                Height="22"
+                                Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                        </Canvas>
+                        <TextBlock
+                            x:Name="TiltText"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Style="{StaticResource CaptionTextBlockStyle}" />
+                    </StackPanel>
+                    <StackPanel
+                        x:Name="Rates"
+                        Grid.Row="1"
+                        Grid.Column="1"
+                        Spacing="14">
+                        <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="Rotazione" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Border
+                x:Name="CalibrationCard"
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="10">
+                    <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="Calibrazione" />
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Se da fermo la mira scivola, appoggia il controller su un piano e ricalibra: Senso misura quanto il giroscopio segna a riposo e lo corregge prima che arrivi ai giochi. Vale solo per questo controller e con il controller virtuale."
+                        TextWrapping="Wrap" />
+                    <TextBlock x:Name="CalibrationText" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            x:Name="CalibrateButton"
+                            Click="OnCalibrate"
+                            Content="Ricalibra"
+                            Style="{StaticResource AccentButtonStyle}" />
+                        <Button
+                            x:Name="FactoryButton"
+                            Click="OnFactory"
+                            Content="Torna alla calibrazione di fabbrica" />
+                    </StackPanel>
+                    <ProgressBar
+                        x:Name="CalibrationProgress"
+                        Maximum="1"
+                        Visibility="Collapsed" />
+                    <InfoBar
+                        x:Name="CalibrationResult"
+                        IsClosable="True" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

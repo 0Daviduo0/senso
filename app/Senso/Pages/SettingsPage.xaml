@@ -53,6 +53,25 @@
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="8">
+                <StackPanel Spacing="4">
+                    <ToggleSwitch
+                        x:Name="ReportRateSwitch"
+                        Header="Mostra i report al secondo"
+                        Toggled="OnReportRateToggled" />
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Style="{StaticResource CaptionTextBlockStyle}"
+                        Text="Nella pagina Dispositivi, quanti aggiornamenti al secondo manda ogni controller. Utile per diagnosticare."
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
                 <StackPanel Spacing="12">
                     <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="File" />
                     <TextBlock

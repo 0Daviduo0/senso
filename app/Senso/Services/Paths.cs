@@ -10,6 +10,9 @@ public static class Paths
 
     public static string Profiles => Path.Combine(Data, "profiles");
 
+    /// <summary>Settings of single controllers, <c>SERIAL.ini</c>.</summary>
+    public static string Controllers => Path.Combine(Data, "controllers");
+
     /// <summary>The app's own settings (theme).</summary>
     public static string App => Path.Combine(Data, "app.ini");
 

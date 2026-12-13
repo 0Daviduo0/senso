@@ -3,6 +3,8 @@
     x:Class="Senso.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Senso.Controls"
+    xmlns:services="using:Senso.Services"
     Title="Senso">
     <Window.SystemBackdrop>
         <MicaBackdrop />
@@ -30,12 +32,29 @@
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="True"
             PaneDisplayMode="Left"
+            ItemInvoked="OnItemInvoked"
             SelectionChanged="OnNavigate">
             <NavigationView.MenuItems>
-                <NavigationViewItem Content="Dispositivo" Tag="device">
+                <NavigationViewItem Content="Dispositivi" Tag="device">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7FC;" />
                     </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItemSeparator />
+                <NavigationViewItem
+                    x:Name="EditingItem"
+                    SelectsOnInvoked="False"
+                    ToolTipService.ToolTip="Scegli quale controller modificare">
+                    <NavigationViewItem.Icon>
+                        <ImageIcon x:Name="EditingPhoto" />
+                    </NavigationViewItem.Icon>
+                    <StackPanel>
+                        <TextBlock
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Text="Impostazioni di" />
+                        <TextBlock x:Name="EditingLabel" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
                 </NavigationViewItem>
                 <NavigationViewItem Content="Levette" Tag="sticks">
                     <NavigationViewItem.Icon>
@@ -47,11 +66,20 @@
                         <FontIcon Glyph="&#xE9E9;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem
+                    x:Name="GyroItem"
+                    Content="Giroscopio"
+                    Tag="gyro">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7AD;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Luce" Tag="light">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE781;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItemSeparator />
                 <NavigationViewItem Content="Profili" Tag="profiles">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE8F1;" />

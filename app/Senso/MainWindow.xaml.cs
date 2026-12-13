@@ -22,7 +22,87 @@ public sealed partial class MainWindow : Window
         ApplyTheme();
         AppSettings.ThemeChanged += ApplyTheme;
         EngineClient.Start(DispatcherQueue);
+        ProfileStore.Changed += FillEditing;
+        ProfileStore.EditingChanged += FillEditing;
+        EngineClient.StatusChanged += OnStatus;
+        FillEditing();
         Nav.SelectedItem = Nav.MenuItems[0];
+    }
+
+    private string _devices = "";
+
+    /// <summary>Refills the picker only when the controllers connected change.</summary>
+    private void OnStatus(EngineStatus? s)
+    {
+        var devices = string.Join(",", s?.Devices.Select(d => d.Serial + d.Product) ?? []);
+        if (devices != _devices)
+        {
+            _devices = devices;
+            FillEditing();
+        }
+    }
+
+    /// <summary>
+    /// The sidebar picker: the default, the controllers, the game profiles.
+    /// The pages below it edit what it shows, and only what that controller has.
+    /// </summary>
+    private void FillEditing()
+    {
+        var targets = ProfileStore.Targets();
+        var current = targets.FirstOrDefault(t => t.Key == ProfileStore.Editing) ?? targets[0];
+        EditingLabel.Text = current.Label;
+        EditingItem.Icon = Icon(current);
+
+        // The gyro belongs to one controller that is connected.
+        var serial = ProfileStore.IsController(ProfileStore.Editing) ? ProfileStore.SerialOf(ProfileStore.Editing) : null;
+        var gyro = serial is not null && EngineClient.Status?.Devices.Any(d => d.Serial == serial) == true;
+        GyroItem.Visibility = gyro ? Visibility.Visible : Visibility.Collapsed;
+        if (!gyro && ReferenceEquals(Nav.SelectedItem, GyroItem))
+        {
+            Nav.SelectedItem = Nav.MenuItems[0];
+        }
+    }
+
+    /// <summary>A controller's photo, or the icon of the default or a game profile.</summary>
+    private static IconElement Icon(EditTarget t) => t.Product is { } product
+        ? new ImageIcon { Source = Controls.ControllerArt.Photo(product) }
+        : new FontIcon { Glyph = Controls.ControllerArt.Glyph(t.Key) };
+
+    /// <summary>The picker item opens a menu of what can be edited.</summary>
+    private void OnItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (!ReferenceEquals(args.InvokedItemContainer, EditingItem))
+        {
+            return;
+        }
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.RightEdgeAlignedTop };
+        var targets = ProfileStore.Targets();
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var t = targets[i];
+            // Separate the default, the controllers and the game profiles.
+            if (i > 0 && (t.Product is null) != (targets[i - 1].Product is null))
+            {
+                menu.Items.Add(new MenuFlyoutSeparator());
+            }
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = t.Label,
+                Icon = Icon(t),
+                IsChecked = t.Key == ProfileStore.Editing,
+                GroupName = "editing",
+            };
+            item.Click += (_, _) => ProfileStore.Editing = t.Key;
+            menu.Items.Add(item);
+        }
+        menu.ShowAt(EditingItem);
+    }
+
+    /// <summary>Edits <paramref name="serial"/>'s settings, from the Dispositivi page.</summary>
+    public void EditController(string serial)
+    {
+        ProfileStore.Editing = ProfileStore.ControllerKey(serial);
+        Nav.SelectedItem = Nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == "sticks");
     }
 
     private void ApplyTheme()
@@ -39,6 +119,7 @@ public sealed partial class MainWindow : Window
                 "sticks" => typeof(SticksPage),
                 "triggers" => typeof(TriggersPage),
                 "light" => typeof(LightPage),
+                "gyro" => typeof(GyroPage),
                 "profiles" => typeof(ProfilesPage),
                 _ => typeof(DevicePage),
             };

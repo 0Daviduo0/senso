@@ -59,6 +59,10 @@ pub mod usb {
     pub const BUTTONS2: usize = 7;
     pub const L2: usize = 8;
     pub const R2: usize = 9;
+    /// Three little-endian i16: pitch, yaw, roll.
+    pub const GYRO: usize = 13;
+    /// Three little-endian i16: x, y, z.
+    pub const ACCEL: usize = 19;
     /// Battery level in the low nibble, cable bit 4.
     pub const STATUS: usize = 30;
     /// Two touch points of four bytes, as on a DualSense.
@@ -72,6 +76,8 @@ pub const AXES: Axes = Axes {
     l2: usb::L2,
     r2: usb::R2,
     l2_r2_buttons: usb::BUTTONS1,
+    gyro: usb::GYRO,
+    accel: usb::ACCEL,
 };
 
 /// Byte offsets of the wired output report.

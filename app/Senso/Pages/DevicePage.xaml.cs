@@ -31,8 +31,12 @@ public sealed partial class DevicePage : Page
             AntiCheatBar.Title = $"Anti-cheat rilevato: {ac}";
             AntiCheatBar.Message = "Passthrough finché il gioco resta aperto. Un profilo può ignorarlo, a tuo rischio.";
         }
-        Devices.Children.Clear();
-        if (s is not null)
+        if (s is null)
+        {
+            Devices.Children.Clear();
+            _cards.Clear();
+        }
+        else
         {
             ProfileText.Text = $"Profilo attivo: {s.Profile ?? ProfileStore.Default}";
             ModeText.Text = s.Virtual
@@ -45,18 +49,55 @@ public sealed partial class DevicePage : Page
             // The switch sets the default mode; a game profile may override it.
             VirtualSwitch.IsOn = s.DefaultVirtual;
             VirtualSwitch.Header = s.Profile is null && s.ForcedBy is null ? null : "Modalità predefinita";
-            foreach (var d in s.Devices)
-            {
-                Devices.Children.Add(Card(d));
-            }
+            ShowCards(s.Devices);
         }
         NoDevices.Visibility = s is not null && s.Devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         _loading = false;
     }
 
-    private static Border Card(DeviceStatus d)
+    /// <summary>The cards shown, by serial, with what each one shows.</summary>
+    private readonly List<(string Serial, string Shown, Border Card)> _cards = [];
+
+    /// <summary>
+    /// Replaces only the cards whose content changed: the engine reports
+    /// every second, and a rebuilt card would close its open tooltips.
+    /// </summary>
+    private void ShowCards(IReadOnlyList<DeviceStatus> devices)
     {
-        var name = d.Product;
+        var shown = devices.Select(d => (d.Serial, Shown: Describe(d))).ToList();
+        if (!shown.Select(x => x.Serial).SequenceEqual(_cards.Select(c => c.Serial)))
+        {
+            Devices.Children.Clear();
+            _cards.Clear();
+        }
+        for (var i = 0; i < devices.Count; i++)
+        {
+            if (i < _cards.Count && _cards[i].Shown == shown[i].Shown)
+            {
+                continue;
+            }
+            var card = Card(devices[i]);
+            if (i < _cards.Count)
+            {
+                _cards[i] = (shown[i].Serial, shown[i].Shown, card);
+                Devices.Children[i] = card;
+            }
+            else
+            {
+                _cards.Add((shown[i].Serial, shown[i].Shown, card));
+                Devices.Children.Add(card);
+            }
+        }
+    }
+
+    /// <summary>Everything a card shows, to tell when it must change.</summary>
+    private static string Describe(DeviceStatus d) =>
+        string.Join("|", ProfileStore.CustomName(d.Serial), d.Product, d.Transport, d.Battery, d.Charging,
+            AppSettings.ShowReportRate ? d.Rate : 0, d.Virtual, d.Signal);
+
+    private Border Card(DeviceStatus d)
+    {
+        var name = ProfileStore.CustomName(d.Serial) ?? d.Product;
         var link = d.Transport == "bluetooth" ? "Bluetooth" : "USB";
         var battery = d.Battery switch
         {
@@ -65,18 +106,21 @@ public sealed partial class DevicePage : Page
             { } p when d.Charging => $"{p}% in carica",
             { } p => $"{p}%",
         };
-        var details = $"{link} · {battery} · {d.Rate} report/s" + (d.Virtual ? " · virtuale attivo" : "");
-        var glyph = d.Battery switch
-        {
-            null => "\uE996",
-            _ when d.Charging => "\uE945",
-            { } p => ((char)(0xE850 + Math.Clamp(p / 10, 0, 10))).ToString(),
-        };
+        var details = (name == d.Product ? "" : d.Product + " · ") + $"{link} · {battery}"
+            + (AppSettings.ShowReportRate ? $" · {d.Rate} report/s" : "")
+            + (d.Virtual ? " · virtuale attivo" : "");
         var grid = new Grid { ColumnSpacing = 16 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.Children.Add(new FontIcon { Glyph = "\uE7FC", FontSize = 28 });
+        grid.Children.Add(new Image
+        {
+            Source = Controls.ControllerArt.Photo(d.Product),
+            Width = 76,
+            Height = 60,
+            Stretch = Stretch.Uniform,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
         var text = new StackPanel { Spacing = 2 };
         text.Children.Add(new TextBlock { Text = name, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
         text.Children.Add(new TextBlock
@@ -86,9 +130,38 @@ public sealed partial class DevicePage : Page
         });
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
-        var icon = new FontIcon { Glyph = glyph, FontSize = 20 };
-        Grid.SetColumn(icon, 2);
-        grid.Children.Add(icon);
+        var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, VerticalAlignment = VerticalAlignment.Center };
+        if (d.Signal is { } bars)
+        {
+            var signal = new Controls.SignalIcon(bars);
+            ToolTipService.SetToolTip(signal, Controls.SignalIcon.Describe(bars));
+            status.Children.Add(signal);
+        }
+        var icon = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        icon.Children.Add(new TextBlock
+        {
+            Text = d.Battery is { } level ? $"{level}%" : "?",
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Application.Current.Resources[d.Charging ? "SystemFillColorSuccessBrush" : "TextFillColorSecondaryBrush"],
+        });
+        icon.Children.Add(new Controls.BatteryIcon(d.Battery, d.Charging));
+        ToolTipService.SetToolTip(icon, battery);
+        status.Children.Add(icon);
+        Grid.SetColumn(status, 2);
+        grid.Children.Add(status);
+
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        var rename = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 } };
+        ToolTipService.SetToolTip(rename, "Rinomina");
+        rename.Click += async (_, _) => await Rename(d.Serial, d.Product);
+        actions.Children.Add(rename);
+        var settings = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 } };
+        ToolTipService.SetToolTip(settings, "Impostazioni di questo controller");
+        settings.Click += (_, _) => MainWindow.Instance?.EditController(d.Serial);
+        actions.Children.Add(settings);
+        Grid.SetColumn(actions, 3);
+        grid.Children.Add(actions);
         return new Border
         {
             Padding = new Thickness(20, 16, 20, 16),
@@ -98,6 +171,48 @@ public sealed partial class DevicePage : Page
             BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
             Child = grid,
         };
+    }
+
+    /// <summary>
+    /// Asks for a controller's name. A dialog, not a flyout: a card is
+    /// rebuilt when what it shows changes.
+    /// </summary>
+    private async Task Rename(string serial, string product)
+    {
+        var box = new TextBox
+        {
+            Text = ProfileStore.CustomName(serial) ?? "",
+            PlaceholderText = product,
+            MaxLength = 40,
+        };
+        box.SelectAll();
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Nome del controller",
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    box,
+                    new TextBlock
+                    {
+                        Text = "Lascialo vuoto per tornare al nome del modello.",
+                        Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                        Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                    },
+                },
+            },
+            PrimaryButtonText = "Salva",
+            CloseButtonText = "Annulla",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            ProfileStore.SetCustomName(serial, box.Text);
+            Show(EngineClient.Status);
+        }
     }
 
     private void OnVirtualToggled(object sender, RoutedEventArgs e)

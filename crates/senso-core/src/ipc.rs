@@ -9,6 +9,10 @@
 //! - `{"type":"live","serial":...,"raw":[6],"shaped":[6]}`: sticks and
 //!   triggers as `[lx, ly, rx, ry, l2, r2]`, before and after shaping, up
 //!   to 60 times a second while they change.
+//! - `{"type":"motion","serial":...,"raw":[3],"dps":[3],"g":[3],"bias":[3],
+//!   "userBias":bool}`: gyro as read (pitch, yaw, roll), its rate in
+//!   degrees per second around the bias in use, acceleration in g (x, y,
+//!   z), and that bias; up to 60 times a second.
 
 use std::fmt::Write as _;
 use std::ptr::{null, null_mut};
@@ -137,6 +141,7 @@ fn serve(pipe: &Handle, state: &IpcState) {
     let mut last_status = String::new();
     let mut status_at = Instant::now() - Duration::from_secs(10);
     let mut last_live: Vec<(String, [u8; 6], [u8; 6])> = Vec::new();
+    let mut last_motion: Vec<(String, crate::engine::Motion)> = Vec::new();
     let mut out = String::new();
     loop {
         out.clear();
@@ -169,6 +174,27 @@ fn serve(pipe: &Handle, state: &IpcState) {
                 shaped
             );
         }
+        for (serial, values) in &live {
+            let Some(m) = values.motion() else { continue };
+            let known = last_motion.iter_mut().find(|(s, _)| s == serial);
+            match known {
+                Some(k) if k.1 == m => continue,
+                Some(k) => k.1 = m,
+                None => last_motion.push((serial.clone(), m)),
+            }
+            let f = |v: [f32; 3]| format!("[{:.2},{:.2},{:.2}]", v[0], v[1], v[2]);
+            let _ = writeln!(
+                out,
+                "{{\"type\":\"motion\",\"serial\":{},\"raw\":{:?},\"dps\":{},\"g\":{},\"bias\":{:?},\"userBias\":{}}}",
+                json_str(serial),
+                m.raw_gyro,
+                f(m.dps),
+                f(m.g),
+                m.bias,
+                m.user_bias
+            );
+        }
+        last_motion.retain(|(s, _)| live.iter().any(|(l, _)| l == s));
         if !out.is_empty() && !write_all(pipe, out.as_bytes()) {
             break;
         }

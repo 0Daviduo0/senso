@@ -81,6 +81,25 @@ pub fn enumerate() -> io::Result<Vec<DeviceInfo>> {
         } else {
             Transport::Usb
         };
+        let product = hid_string(&handle, HidD_GetProductString);
+        let mut serial = hid_string(&handle, HidD_GetSerialNumberString);
+        if product.is_empty() && serial.is_empty() {
+            // A device that answers neither string is still starting up or
+            // failing ("not functioning"): it may well be one of our own
+            // virtual pads. Skip it; the next scan sees it settled.
+            continue;
+        }
+        if serial.is_empty() {
+            // Over USB the controllers report no serial string: use the
+            // Bluetooth address, the serial they have over Bluetooth, so
+            // per-controller settings follow the controller across links.
+            // Feature reports need a handle with read/write access.
+            let len = caps.FeatureReportByteLength as usize;
+            serial = Handle::open(&path, GENERIC_READ | GENERIC_WRITE, false)
+                .ok()
+                .and_then(|h| usb_mac(&h, model, len))
+                .unwrap_or_default();
+        }
         found.push(DeviceInfo {
             vendor_id: attrs.VendorID,
             product_id: attrs.ProductID,
@@ -89,8 +108,8 @@ pub fn enumerate() -> io::Result<Vec<DeviceInfo>> {
             input_len: caps.InputReportByteLength as usize,
             output_len: caps.OutputReportByteLength as usize,
             feature_len: caps.FeatureReportByteLength as usize,
-            product: hid_string(&handle, HidD_GetProductString),
-            serial: hid_string(&handle, HidD_GetSerialNumberString),
+            product,
+            serial,
             path,
         });
     }
@@ -327,6 +346,25 @@ fn caps(h: &Handle) -> Option<HIDP_CAPS> {
     let status = unsafe { HidP_GetCaps(pp, &mut c) };
     unsafe { HidD_FreePreparsedData(pp) };
     (status == HIDP_STATUS_SUCCESS).then_some(c)
+}
+
+/// The Bluetooth address of a wired controller, from its pairing feature
+/// report, in the form Windows gives over Bluetooth ("002268f83a18").
+fn usb_mac(h: &Handle, model: Model, feature_len: usize) -> Option<String> {
+    let id = match model {
+        Model::DualSense => senso_proto::feature::PAIRING_ID,
+        Model::DualShock4 => senso_proto::ds4::PAIRING_USB_ID,
+    };
+    let mut buf = vec![0u8; feature_len.max(64)];
+    buf[0] = id;
+    // SAFETY: buffer length passed matches the allocation.
+    let ok = unsafe { HidD_GetFeature(h.0, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
+    if ok == 0 || buf[0] != id {
+        return None;
+    }
+    // Both store the address least significant byte first, after the id.
+    let mac: String = buf[1..7].iter().rev().map(|b| format!("{b:02x}")).collect();
+    (mac != "000000000000").then_some(mac)
 }
 
 fn hid_string(h: &Handle, f: unsafe extern "system" fn(HANDLE, *mut c_void, u32) -> u8) -> String {

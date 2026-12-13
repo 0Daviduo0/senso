@@ -66,6 +66,7 @@
                     Style="{StaticResource CaptionTextBlockStyle}"
                     Visibility="Collapsed" />
                 <TextBlock
+                    x:Name="AdaptiveNote"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Style="{StaticResource CaptionTextBlockStyle}"
                     Text="L'effetto adattivo del trigger resta quello del gioco: cambia solo la corsa che il gioco legge."

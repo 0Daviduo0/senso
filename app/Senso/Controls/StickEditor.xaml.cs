@@ -34,6 +34,7 @@ public sealed partial class StickEditor : UserControl
         Loaded += (_, _) =>
         {
             ProfileStore.EditingChanged += Load;
+            ProfileStore.EditingChanged += OnEditingChanged;
             ProfileStore.Changed += Load;
             EngineClient.Live += OnLive;
             EngineClient.StatusChanged += OnStatus;
@@ -43,6 +44,7 @@ public sealed partial class StickEditor : UserControl
         Unloaded += (_, _) =>
         {
             ProfileStore.EditingChanged -= Load;
+            ProfileStore.EditingChanged -= OnEditingChanged;
             ProfileStore.Changed -= Load;
             EngineClient.Live -= OnLive;
             EngineClient.StatusChanged -= OnStatus;
@@ -243,6 +245,8 @@ public sealed partial class StickEditor : UserControl
         ProfileStore.Inherit(ProfileStore.Editing, Side + ".");
     }
 
+    private void OnEditingChanged() => OnStatus(EngineClient.Status);
+
     private void OnStatus(EngineStatus? s)
     {
         var active = s?.Profile ?? ProfileStore.Default;
@@ -250,14 +254,14 @@ public sealed partial class StickEditor : UserControl
             ? "Il motore non è in esecuzione: niente anteprima."
             : s.Devices.Count == 0
                 ? "Nessun controller collegato."
-                : active != ProfileStore.Editing
+                : !ProfileStore.PreviewMatchesEditing(s)
                     ? $"Il punto colorato segue il profilo attivo ({active})."
                     : "";
     }
 
     private void OnLive(string serial, byte[] raw, byte[] shaped)
     {
-        if (EngineClient.Status?.Devices.FirstOrDefault()?.Serial is { } first && first != serial)
+        if (ProfileStore.PreviewSerial(EngineClient.Status) is { } shown && shown != serial)
         {
             return;
         }

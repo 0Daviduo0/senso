@@ -13,6 +13,12 @@
 //! left.inner = 12%        # any shaping key; missing keys come from core.ini
 //! ```
 //!
+//! Each controller may have its own settings in
+//! `%LOCALAPPDATA%\Senso\controllers\SERIAL.ini`, with the same shaping and
+//! light keys plus `gyro.bias` (see [`Tuning`]). A controller's settings
+//! are core.ini, then its own file, then the running game's profile: later
+//! keys win.
+//!
 //! Once a second the tray looks at the running processes. The profile whose
 //! game started last wins; with none running the default applies. A known
 //! kernel anti-cheat forces passthrough, because it may refuse virtual
@@ -91,6 +97,54 @@ pub fn dir() -> Option<PathBuf> {
     let d = config::path()?.parent()?.join("profiles");
     fs::create_dir_all(&d).ok()?;
     Some(d)
+}
+
+/// `%LOCALAPPDATA%\Senso\controllers`, created if needed.
+pub fn controllers_dir() -> Option<PathBuf> {
+    let d = config::path()?.parent()?.join("controllers");
+    fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+
+/// Everything the reader of one controller applies.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tuning {
+    pub config: Config,
+    pub light: Light,
+    /// Gyro reading of this controller at rest, measured by the app
+    /// (`gyro.bias = pitch, yaw, roll`); replaces the factory bias.
+    pub gyro_bias: Option<[i16; 3]>,
+}
+
+impl Tuning {
+    pub fn parse(text: &str) -> (Self, Vec<String>) {
+        let (config, mut problems) = Config::parse(text);
+        let (light, light_problems) = Light::parse(text);
+        problems.extend(light_problems);
+        let mut gyro_bias = None;
+        for (k, v) in text.lines().filter_map(config::split_line) {
+            if k == "gyro.bias" {
+                gyro_bias = parse_triple(v);
+                if gyro_bias.is_none() && !v.is_empty() {
+                    problems.push(format!("gyro.bias: `{v}` is not three numbers"));
+                }
+            }
+        }
+        (
+            Self {
+                config,
+                light,
+                gyro_bias,
+            },
+            problems,
+        )
+    }
+}
+
+fn parse_triple(v: &str) -> Option<[i16; 3]> {
+    let mut it = v.split(',').map(|p| p.trim().parse::<i16>());
+    let t = [it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?];
+    it.next().is_none().then_some(t)
 }
 
 /// Lightbar and player LEDs set by a profile.
@@ -178,12 +232,20 @@ pub struct Active {
     pub virtual_mode: bool,
     /// Process of the anti-cheat that forced passthrough.
     pub forced_by: Option<String>,
-    pub config: Config,
-    pub light: Light,
+    /// For controllers without a file of their own.
+    pub base: Tuning,
+    /// By serial, for controllers with a file of their own.
+    pub controllers: Vec<(String, Tuning)>,
 }
 
-/// Picks the active profile. `core` is the text of core.ini.
-pub fn resolve(core: &str, profiles: &[Profile], procs: &[Process]) -> (Active, Vec<String>) {
+/// Picks the active profile. `core` is the text of core.ini; `controllers`
+/// are the controllers' own files, named after their serials.
+pub fn resolve(
+    core: &str,
+    profiles: &[Profile],
+    controllers: &[Profile],
+    procs: &[Process],
+) -> (Active, Vec<String>) {
     let running = |p: &Profile| {
         procs
             .iter()
@@ -216,20 +278,23 @@ pub fn resolve(core: &str, profiles: &[Profile], procs: &[Process]) -> (Active, 
         virtual_mode = false;
     }
 
-    // Game keys after the default ones: later lines win.
-    let text = match game {
-        Some(g) => format!("{core}\n{}", g.text),
-        None => core.to_string(),
-    };
-    let (config, mut problems) = Config::parse(&text);
-    let (light, light_problems) = Light::parse(&text);
-    problems.extend(light_problems);
+    // Game keys after the others: later lines win.
+    let game_text = game.map_or("", |g| g.text.as_str());
+    let (base, mut problems) = Tuning::parse(&format!("{core}\n{game_text}"));
+    let controllers = controllers
+        .iter()
+        .map(|c| {
+            let (t, p) = Tuning::parse(&format!("{core}\n{}\n{game_text}", c.text));
+            problems.extend(p.into_iter().map(|p| format!("controller {}: {p}", c.name)));
+            (c.name.clone(), t)
+        })
+        .collect();
     let active = Active {
         profile: game.map(|g| g.name.clone()),
         virtual_mode,
         forced_by,
-        config,
-        light,
+        base,
+        controllers,
     };
     (active, problems)
 }
@@ -246,9 +311,15 @@ fn stamp(p: &Path) -> Option<SystemTime> {
 }
 
 impl ProfileDir {
-    /// Returns true when something changed.
+    /// Game profiles. Returns true when something changed.
     pub fn refresh(&mut self) -> bool {
-        let Some(dir) = dir() else {
+        self.refresh_from(dir(), "game profiles")
+    }
+
+    /// The `.ini` files of `dir`, named `what` in the log. Returns true
+    /// when something changed.
+    pub fn refresh_from(&mut self, dir: Option<PathBuf>, what: &str) -> bool {
+        let Some(dir) = dir else {
             return false;
         };
         let mut stamps: Vec<(PathBuf, Option<SystemTime>)> = fs::read_dir(&dir)
@@ -280,7 +351,7 @@ impl ProfileDir {
             self.profiles.push(p);
         }
         self.stamps = stamps;
-        log!("{} game profiles", self.profiles.len());
+        log!("{} {what}", self.profiles.len());
         true
     }
 }
@@ -317,11 +388,12 @@ mod tests {
         let (a, _) = resolve(
             "virtual=1\nleft.inner=10%\n",
             &[],
+            &[],
             &[proc("explorer.exe", 1)],
         );
         assert_eq!(a.profile, None);
         assert!(a.virtual_mode);
-        assert!((a.config.left.inner - 0.1).abs() < 1e-6);
+        assert!((a.base.config.left.inner - 0.1).abs() < 1e-6);
     }
 
     #[test]
@@ -331,29 +403,56 @@ mod tests {
             profile("B", "exe=b.exe\nmode=passthrough\nright.inner=5%\n"),
         ];
         let procs = [proc("a.exe", 10), proc("b.exe", 20)];
-        let (a, _) = resolve("virtual=1\nleft.inner=10%\n", &profiles, &procs);
+        let (a, _) = resolve("virtual=1\nleft.inner=10%\n", &profiles, &[], &procs);
         assert_eq!(a.profile.as_deref(), Some("B"));
         assert!(!a.virtual_mode);
-        assert!((a.config.left.inner - 0.1).abs() < 1e-6);
-        assert!((a.config.right.inner - 0.05).abs() < 1e-6);
+        assert!((a.base.config.left.inner - 0.1).abs() < 1e-6);
+        assert!((a.base.config.right.inner - 0.05).abs() < 1e-6);
 
-        let (a, _) = resolve("virtual=0\n", &profiles, &procs[..1]);
+        let (a, _) = resolve("virtual=0\n", &profiles, &[], &procs[..1]);
         assert_eq!(a.profile.as_deref(), Some("A"));
         assert!(!a.virtual_mode);
-        assert!((a.config.left.inner - 0.2).abs() < 1e-6);
+        assert!((a.base.config.left.inner - 0.2).abs() < 1e-6);
     }
 
     #[test]
     fn anticheat_forces_passthrough() {
         let procs = [proc("game.exe", 1), proc("easyanticheat.exe", 2)];
-        let (a, _) = resolve("virtual=1\n", &[], &procs);
+        let (a, _) = resolve("virtual=1\n", &[], &[], &procs);
         assert!(!a.virtual_mode);
         assert_eq!(a.forced_by.as_deref(), Some("easyanticheat.exe"));
 
         let profiles = [profile("G", "exe=game.exe\nanticheat=ignore\n")];
-        let (a, _) = resolve("virtual=1\n", &profiles, &procs);
+        let (a, _) = resolve("virtual=1\n", &profiles, &[], &procs);
         assert!(a.virtual_mode);
         assert_eq!(a.forced_by, None);
+    }
+
+    #[test]
+    fn controller_files_sit_between_core_and_game() {
+        let controllers = [profile(
+            "002268f83a18",
+            "left.inner=30%\nlight=#0000FF\ngyro.bias=-3, 5,12\n",
+        )];
+        let games = [profile("G", "exe=g.exe\nright.inner=7%\n")];
+        let (a, problems) = resolve(
+            "virtual=1\nleft.inner=10%\nright.inner=1%\n",
+            &games,
+            &controllers,
+            &[proc("g.exe", 1)],
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!((a.base.config.left.inner - 0.1).abs() < 1e-6);
+        assert_eq!(a.base.gyro_bias, None);
+        let (serial, t) = &a.controllers[0];
+        assert_eq!(serial, "002268f83a18");
+        assert!((t.config.left.inner - 0.3).abs() < 1e-6);
+        assert!((t.config.right.inner - 0.07).abs() < 1e-6);
+        assert_eq!(t.gyro_bias, Some([-3, 5, 12]));
+        assert!(t.light.rgb.is_some());
+
+        let (_, problems) = Tuning::parse("gyro.bias=1,2\n");
+        assert_eq!(problems.len(), 1);
     }
 
     #[test]

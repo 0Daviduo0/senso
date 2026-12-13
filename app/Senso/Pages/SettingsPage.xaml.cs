@@ -18,6 +18,7 @@ public sealed partial class SettingsPage : Page
             var theme = AppSettings.Theme;
             ThemeButtons.SelectedItem = ThemeButtons.Items.OfType<RadioButton>()
                 .FirstOrDefault(r => (string)r.Tag == theme) ?? ThemeButtons.Items[0];
+            ReportRateSwitch.IsOn = AppSettings.ShowReportRate;
             var app = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "?";
             var engine = EngineClient.Status?.Version is { Length: > 0 } v ? v : "non in esecuzione";
             VersionText.Text = $"Senso {app} · motore {engine}";
@@ -55,6 +56,14 @@ public sealed partial class SettingsPage : Page
             AutostartText.Text = on
                 ? $"Attiva: avvia {Paths.Engine} all'accesso."
                 : "Un'attività dell'Utilità di pianificazione avvia il motore in tray all'accesso.";
+        }
+    }
+
+    private void OnReportRateToggled(object sender, RoutedEventArgs e)
+    {
+        if (!_loading)
+        {
+            AppSettings.ShowReportRate = ReportRateSwitch.IsOn;
         }
     }
 

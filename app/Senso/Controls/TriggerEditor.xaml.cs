@@ -28,6 +28,7 @@ public sealed partial class TriggerEditor : UserControl
         Loaded += (_, _) =>
         {
             ProfileStore.EditingChanged += Load;
+            ProfileStore.EditingChanged += OnEditingChanged;
             ProfileStore.Changed += Load;
             EngineClient.Live += OnLive;
             EngineClient.StatusChanged += OnStatus;
@@ -37,6 +38,7 @@ public sealed partial class TriggerEditor : UserControl
         Unloaded += (_, _) =>
         {
             ProfileStore.EditingChanged -= Load;
+            ProfileStore.EditingChanged -= OnEditingChanged;
             ProfileStore.Changed -= Load;
             EngineClient.Live -= OnLive;
             EngineClient.StatusChanged -= OnStatus;
@@ -70,6 +72,8 @@ public sealed partial class TriggerEditor : UserControl
 
     private void Load()
     {
+        // Only the DualSense has adaptive triggers.
+        AdaptiveNote.Visibility = ProfileStore.EditingHasDualSenseFeatures() ? Visibility.Visible : Visibility.Collapsed;
         _loading = true;
         StartSlider.Value = (Ini.Fraction(Value("start")) ?? 0) * 100;
         EndSlider.Value = (Ini.Fraction(Value("end")) ?? 1) * 100;
@@ -185,6 +189,8 @@ public sealed partial class TriggerEditor : UserControl
         ProfileStore.Inherit(ProfileStore.Editing, Side + ".");
     }
 
+    private void OnEditingChanged() => OnStatus(EngineClient.Status);
+
     private void OnStatus(EngineStatus? s)
     {
         var active = s?.Profile ?? ProfileStore.Default;
@@ -192,14 +198,14 @@ public sealed partial class TriggerEditor : UserControl
             ? "Il motore non è in esecuzione: niente anteprima."
             : s.Devices.Count == 0
                 ? "Nessun controller collegato."
-                : active != ProfileStore.Editing
+                : !ProfileStore.PreviewMatchesEditing(s)
                     ? $"«Al gioco» segue il profilo attivo ({active})."
                     : "";
     }
 
     private void OnLive(string serial, byte[] raw, byte[] shaped)
     {
-        if (EngineClient.Status?.Devices.FirstOrDefault()?.Serial is { } first && first != serial)
+        if (ProfileStore.PreviewSerial(EngineClient.Status) is { } shown && shown != serial)
         {
             return;
         }

@@ -66,7 +66,17 @@ pub struct Calibration {
 
 impl Calibration {
     pub fn parse(report: &[u8]) -> Option<Self> {
-        if report.first() != Some(&CALIBRATION_ID) || report.len() < 35 {
+        if report.first() != Some(&CALIBRATION_ID) {
+            return None;
+        }
+        Self::from_report(report)
+    }
+
+    /// Reads any report with this layout, whatever its id: a DualSense
+    /// `0x05` or a DualShock 4 `0x02` in its wired form (see
+    /// `ds4::usb_feature`).
+    pub fn from_report(report: &[u8]) -> Option<Self> {
+        if report.len() < 35 {
             return None;
         }
         let at = |o: usize| i16::from_le_bytes([report[o], report[o + 1]]);
@@ -79,9 +89,56 @@ impl Calibration {
     }
 }
 
+impl Calibration {
+    /// Angular rate in degrees per second of raw gyro values, around
+    /// `bias`, as the Linux driver scales them.
+    pub fn gyro_dps(&self, raw: [i16; 3], bias: [i16; 3]) -> [f32; 3] {
+        let speed = f32::from(self.gyro_speed.0) + f32::from(self.gyro_speed.1);
+        core::array::from_fn(|i| {
+            let (plus, minus) = self.gyro_range[i];
+            let b = i32::from(bias[i]);
+            let span = ((i32::from(plus) - b).abs() + (i32::from(minus) - b).abs()) as f32;
+            if span == 0.0 {
+                return 0.0;
+            }
+            (i32::from(raw[i]) - b) as f32 * speed / span
+        })
+    }
+
+    /// Acceleration in g of raw accelerometer values.
+    pub fn accel_g(&self, raw: [i16; 3]) -> [f32; 3] {
+        core::array::from_fn(|i| {
+            let (plus, minus) = self.accel_range[i];
+            let range = (i32::from(plus) - i32::from(minus)) as f32;
+            if range == 0.0 {
+                return 0.0;
+            }
+            let center = (i32::from(plus) + i32::from(minus)) as f32 / 2.0;
+            (f32::from(raw[i]) - center) * 2.0 / range
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_units() {
+        // A CUH-ZCT2's calibration, wired layout.
+        let c = Calibration {
+            gyro_bias: [5, 3, 14],
+            gyro_range: [(8765, -8750), (8828, -8813), (9130, -9099)],
+            gyro_speed: (540, 540),
+            accel_range: [(8089, -8089), (8338, -8339), (8174, -8174)],
+        };
+        let at_rest = c.gyro_dps([5, 3, 14], c.gyro_bias);
+        assert!(at_rest.iter().all(|v| v.abs() < 1e-3));
+        let [pitch, ..] = c.gyro_dps([5 + 8760, 3, 14], c.gyro_bias);
+        assert!((pitch - 540.0).abs() < 1.0, "{pitch}");
+        let [_, y, _] = c.accel_g([0, 8338, 0]);
+        assert!((y - 1.0).abs() < 1e-3, "{y}");
+    }
 
     #[test]
     fn mac_is_reversed() {

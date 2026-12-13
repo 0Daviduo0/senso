@@ -8,7 +8,7 @@
             MaxWidth="1000"
             Padding="36,24,36,36"
             Spacing="16">
-            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Dispositivo" />
+            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Dispositivi" />
 
             <InfoBar
                 x:Name="EngineBar"

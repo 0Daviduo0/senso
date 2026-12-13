@@ -55,6 +55,10 @@ pub struct Axes {
     pub l2: usize,
     pub r2: usize,
     pub l2_r2_buttons: usize,
+    /// Three little-endian i16: pitch, yaw, roll.
+    pub gyro: usize,
+    /// Three little-endian i16: x, y, z.
+    pub accel: usize,
 }
 
 impl Axes {
@@ -69,6 +73,26 @@ impl Axes {
             report[self.r2],
         ]
     }
+
+    pub fn read_gyro(&self, report: &[u8; USB_LEN]) -> [i16; 3] {
+        read3(report, self.gyro)
+    }
+
+    pub fn read_accel(&self, report: &[u8; USB_LEN]) -> [i16; 3] {
+        read3(report, self.accel)
+    }
+
+    pub fn write_gyro(&self, report: &mut [u8; USB_LEN], v: [i16; 3]) {
+        for (i, v) in v.into_iter().enumerate() {
+            let o = self.gyro + 2 * i;
+            report[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
+fn read3(report: &[u8; USB_LEN], at: usize) -> [i16; 3] {
+    let v = |i: usize| i16::from_le_bytes([report[at + 2 * i], report[at + 2 * i + 1]]);
+    [v(0), v(1), v(2)]
 }
 
 /// Sticks and triggers of the DualSense's wired input report.
@@ -78,6 +102,8 @@ pub const AXES: Axes = Axes {
     l2: USB_BODY + body::L2,
     r2: USB_BODY + body::R2,
     l2_r2_buttons: USB_BODY + body::BUTTONS + 1,
+    gyro: USB_BODY + body::GYRO,
+    accel: USB_BODY + body::ACCEL,
 };
 
 /// Button bits, as `buttons[0] | buttons[1] << 8 | buttons[2] << 16`.

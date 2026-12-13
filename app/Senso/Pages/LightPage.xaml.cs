@@ -39,6 +39,8 @@ public sealed partial class LightPage : Page
     private void Load()
     {
         _loading = true;
+        // The DualShock 4 has only the light bar, no player lights.
+        PlayerCard.Visibility = ProfileStore.EditingHasDualSenseFeatures() ? Visibility.Visible : Visibility.Collapsed;
         var light = ProfileStore.Get(Editing, "light");
         var color = Parse(light);
         ColorSwitch.IsOn = color is not null;

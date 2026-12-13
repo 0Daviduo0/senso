@@ -42,6 +42,7 @@
             </Border>
 
             <Border
+                x:Name="PlayerCard"
                 Padding="20"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"

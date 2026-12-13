@@ -5,13 +5,13 @@
 //! message-only windows miss broadcasts such as `TaskbarCreated` and
 //! `WM_SETTINGCHANGE`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
-use senso_proto::Transport;
 use senso_proto::input::Battery;
+use senso_proto::{Model, Transport};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Shell::{
@@ -47,7 +47,12 @@ const RETRY_DELAY_MS: u32 = 2100;
 const TIMER_TICK: usize = 2;
 const TICK_MS: u32 = 1000;
 /// Battery level that shows a warning.
-const LOW_BATTERY: u8 = 15;
+/// Battery levels that warn, highest first. Levels arrive in steps of
+/// ten (5, 15, 25...), so 10 and 5 fire together at 5%.
+const LOW_BATTERY: [u8; 3] = [20, 10, 5];
+
+/// Bluetooth signal, in bars of four, that shows a warning.
+const WEAK_SIGNAL: u8 = 1;
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
@@ -65,13 +70,18 @@ struct App {
     icon_off: Option<Icon>,
     taskbar_created: u32,
     profiles: ProfileDir,
+    /// Settings of single controllers.
+    controllers: ProfileDir,
     /// Profile in use; `None` before the first tick.
     active: Option<Active>,
     problems: Vec<String>,
     overlay: Option<Overlay>,
     ipc: Arc<IpcState>,
     /// Controllers already warned about a low battery.
-    low_battery: HashSet<String>,
+    /// Lowest warning given per controller, until it charges.
+    low_battery: HashMap<String, u8>,
+    /// Controllers already warned about a weak Bluetooth signal.
+    weak_signal: HashSet<String>,
 }
 
 /// Runs the engine until the user picks "Exit" or the session ends.
@@ -127,11 +137,13 @@ pub fn run() -> i32 {
             icon_off: icon::tray_icon(light, true),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             profiles: ProfileDir::default(),
+            controllers: ProfileDir::default(),
             active: None,
             problems: Vec::new(),
             overlay: Overlay::new(),
             ipc: Arc::new(IpcState::default()),
-            low_battery: HashSet::new(),
+            low_battery: HashMap::new(),
+            weak_signal: HashSet::new(),
         });
         let app = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
@@ -175,8 +187,13 @@ impl App {
     }
 
     fn notify(&mut self, title: &str, body: &str) {
+        self.notify_with(title, body, None);
+    }
+
+    /// Shows a message with the picture of a controller model.
+    fn notify_with(&mut self, title: &str, body: &str, picture: Option<Model>) {
         if let Some(o) = &mut self.overlay {
-            o.show(title, body);
+            o.show(title, body, picture);
         }
     }
 
@@ -184,6 +201,8 @@ impl App {
     /// files, and applies it when it changed.
     fn tick(&mut self) {
         self.profiles.refresh();
+        self.controllers
+            .refresh_from(profiles::controllers_dir(), "controller settings");
         let exes: HashSet<&str> = self
             .profiles
             .profiles
@@ -192,7 +211,12 @@ impl App {
             .collect();
         let procs = procs::snapshot(|n| exes.contains(n));
         let core = senso_shape::config::read();
-        let (active, problems) = profiles::resolve(&core, &self.profiles.profiles, &procs);
+        let (active, problems) = profiles::resolve(
+            &core,
+            &self.profiles.profiles,
+            &self.controllers.profiles,
+            &procs,
+        );
         if problems != self.problems {
             for p in &problems {
                 log!("settings: {p}");
@@ -213,9 +237,17 @@ impl App {
         {
             log!("virtual mode unavailable: {why}");
         }
-        if prev.is_none_or(|p| p.config != a.config || p.light != a.light) {
+        if prev.is_none_or(|p| p.base != a.base || p.controllers != a.controllers) {
             self.engine.publish(a);
-            let lines = a.config.to_lines();
+            for (serial, t) in &a.controllers {
+                if prev.is_none_or(|p| !p.controllers.iter().any(|(s, o)| s == serial && o == t)) {
+                    log!(
+                        "controller {serial}: own settings, {}",
+                        t.config.to_lines().join(", ")
+                    );
+                }
+            }
+            let lines = a.base.config.to_lines();
             log!(
                 "shaping: {}",
                 if lines.is_empty() {
@@ -263,7 +295,7 @@ impl App {
                 None => (None, false),
             };
             devices.push(format!(
-                "{{\"serial\":{},\"product\":{},\"transport\":\"{}\",\"battery\":{},\"charging\":{},\"rate\":{},\"virtual\":{}}}",
+                "{{\"serial\":{},\"product\":{},\"transport\":\"{}\",\"battery\":{},\"charging\":{},\"rate\":{},\"virtual\":{},\"signal\":{}}}",
                 json_str(&d.serial),
                 json_str(&d.product),
                 match d.transport {
@@ -273,7 +305,8 @@ impl App {
                 level.map_or("null".into(), |l| l.to_string()),
                 charging,
                 d.rate,
-                d.virtual_pad
+                d.virtual_pad,
+                d.signal.map_or("null".into(), |b| b.to_string())
             ));
         }
         let status = format!(
@@ -293,11 +326,29 @@ impl App {
 
     fn refresh(&mut self) {
         let mut warn = Vec::new();
+        let mut weak = Vec::new();
         for s in self.engine.statuses() {
+            // Warn once at one bar; warn again only after it got good.
+            match s.signal {
+                Some(b) if b <= WEAK_SIGNAL => {
+                    if self.weak_signal.insert(s.serial.clone()) {
+                        weak.push((s.product.clone(), s.model));
+                    }
+                }
+                Some(b) if b >= 3 => {
+                    self.weak_signal.remove(&s.serial);
+                }
+                _ => {}
+            }
             match s.battery {
-                Some(Battery::Discharging(p)) if p <= LOW_BATTERY => {
-                    if self.low_battery.insert(s.serial.clone()) {
-                        warn.push((s.product.clone(), p));
+                Some(Battery::Discharging(p)) => {
+                    let Some(&step) = LOW_BATTERY.iter().rev().find(|&&t| p <= t) else {
+                        continue;
+                    };
+                    let warned = self.low_battery.get(&s.serial).copied().unwrap_or(u8::MAX);
+                    if step < warned {
+                        self.low_battery.insert(s.serial.clone(), step);
+                        warn.push((s.product.clone(), s.model, p));
                     }
                 }
                 Some(Battery::Charging(_) | Battery::Full) => {
@@ -306,8 +357,20 @@ impl App {
                 _ => {}
             }
         }
-        for (name, p) in warn {
-            self.notify("Batteria scarica", &format!("{name} · {p}%"));
+        for (name, model, p) in warn {
+            let title = if p <= 5 {
+                "Batteria quasi esaurita"
+            } else {
+                "Batteria scarica"
+            };
+            self.notify_with(title, &format!("{name} · {p}%"), Some(model));
+        }
+        for (name, model) in weak {
+            self.notify_with(
+                "Segnale Bluetooth debole",
+                &format!("{name} · avvicinalo al PC o usa il cavo"),
+                Some(model),
+            );
         }
         self.publish_status();
         let mut nid = self.tray_data();
@@ -345,8 +408,8 @@ impl App {
 
     fn rescan(&mut self) {
         let retry = self.engine.rescan();
-        for (title, body) in self.engine.take_events() {
-            self.notify(&title, &body);
+        for (title, body, model) in self.engine.take_events() {
+            self.notify_with(&title, &body, Some(model));
         }
         self.refresh();
         if retry {

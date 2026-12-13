@@ -4,21 +4,24 @@
 //! so the engine shows its messages (profile changes, anti-cheat,
 //! controllers, low battery) in a small window of its own: bottom right of
 //! the primary screen, above the taskbar, for a few seconds. It never takes
-//! the focus; a click hides it.
+//! the focus; a click hides it. Messages about a controller show its
+//! picture (see `picture`).
 
 use std::ptr::{null, null_mut};
 
+use senso_proto::Model;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush,
-    DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteObject, DrawTextW,
-    EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, InvalidateRect,
-    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection,
+    CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_NOPREFIX,
+    DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, EndPaint, FW_NORMAL, FW_SEMIBOLD, FillRect,
+    GetMonitorInfoW, HDC, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -44,6 +47,7 @@ const MARGIN: i32 = 12;
 struct State {
     title: Vec<u16>,
     body: Vec<u16>,
+    picture: Option<Model>,
     light: bool,
     scale: f32,
 }
@@ -101,6 +105,7 @@ impl Overlay {
             let mut state = Box::new(State {
                 title: Vec::new(),
                 body: Vec::new(),
+                picture: None,
                 light: false,
                 scale: 1.0,
             });
@@ -109,8 +114,9 @@ impl Overlay {
         }
     }
 
-    /// Shows `title` and `body` for a few seconds, replacing what is shown.
-    pub fn show(&mut self, title: &str, body: &str) {
+    /// Shows `title` and `body` for a few seconds, replacing what is shown,
+    /// with the picture of `picture` on the left.
+    pub fn show(&mut self, title: &str, body: &str, picture: Option<Model>) {
         log!("overlay: {title} · {body}");
         let light = icon::taskbar_is_light();
         // SAFETY: plain window calls on our own window.
@@ -128,6 +134,7 @@ impl Overlay {
 
             self.state.title = wide(title);
             self.state.body = wide(body);
+            self.state.picture = picture;
             self.state.light = light;
             self.state.scale = scale;
 
@@ -214,11 +221,18 @@ unsafe fn paint(hwnd: HWND, s: &State) {
         SetBkMode(dc, TRANSPARENT as i32);
         let pad = px(16.0);
         let flags = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+        let mut text_left = pad;
+        if let Some(model) = s.picture {
+            let (w, h) = (px(66.0), px(44.0));
+            let top = (rc.bottom - h) / 2;
+            draw_picture(dc, model, pad, top, w, h);
+            text_left = pad + w + px(12.0);
+        }
 
         let old = SelectObject(dc, title_font);
         SetTextColor(dc, fg);
         let mut r = RECT {
-            left: pad,
+            left: text_left,
             top: px(14.0),
             right: rc.right - pad,
             bottom: px(36.0),
@@ -237,6 +251,48 @@ unsafe fn paint(hwnd: HWND, s: &State) {
         DeleteObject(title_font);
         DeleteObject(body_font);
         EndPaint(hwnd, &ps);
+    }
+}
+
+/// Blends the picture of `model` onto `dc` at `(x, y)`, `w` x `h` pixels.
+unsafe fn draw_picture(dc: HDC, model: Model, x: i32, y: i32, w: i32, h: i32) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let pic = crate::picture::draw(model, w as usize, h as usize);
+    // SAFETY: a top-down 32-bit DIB of exactly the picture's size, filled
+    // from it, then blended and freed.
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            },
+            ..std::mem::zeroed()
+        };
+        let mut bits = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bitmap.is_null() || bits.is_null() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(pic.as_ptr(), bits as *mut u8, pic.len());
+        let mem = CreateCompatibleDC(dc);
+        let old = SelectObject(mem, bitmap);
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        AlphaBlend(dc, x, y, w, h, mem, 0, 0, w, h, blend);
+        SelectObject(mem, old);
+        DeleteDC(mem);
+        DeleteObject(bitmap);
     }
 }
 
