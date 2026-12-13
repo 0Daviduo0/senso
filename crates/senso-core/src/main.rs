@@ -19,6 +19,7 @@ mod hotplug;
 mod icon;
 mod log;
 mod settings;
+mod shaping;
 mod tray;
 mod virt;
 mod win;

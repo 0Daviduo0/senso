@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/senso-proto", "crates/senso-hid", "crates/senso-core", "crates/senso-cli"]
+members = ["crates/senso-proto", "crates/senso-hid", "crates/senso-shape", "crates/senso-core", "crates/senso-cli"]
 
 [workspace.package]
 version = "0.0.1"
@@ -12,6 +12,7 @@ rust-version = "1.90"
 [workspace.dependencies]
 senso-proto = { path = "crates/senso-proto" }
 senso-hid = { path = "crates/senso-hid" }
+senso-shape = { path = "crates/senso-shape" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

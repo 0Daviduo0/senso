@@ -6,8 +6,9 @@
 //!
 //! In virtual mode each controller gets a virtual wired DualSense (see
 //! `virt`), the physical one is hidden from games with HidHide, input is
-//! forwarded to the virtual pad and the game's output comes back to the
-//! physical controller (see `forward`).
+//! forwarded to the virtual pad, after the deadzones and curves of
+//! `shaping`, and the game's output comes back to the physical controller
+//! (see `forward`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +28,7 @@ use windows_sys::Win32::System::Threading::{
 use crate::forward::Link;
 use crate::hidhide::{self, Hider};
 use crate::log::log;
+use crate::shaping::ShapeStore;
 use crate::virt::{self, SERIAL_PREFIX};
 use crate::win::{Notifier, wide};
 
@@ -56,6 +58,8 @@ pub struct Engine {
     /// Virtual mode, read by every reader thread.
     virtual_mode: Arc<AtomicBool>,
     hider: Hider,
+    /// Deadzones and curves applied to the virtual controller's input.
+    shaping: Arc<ShapeStore>,
 }
 
 /// A reader that dies sooner than this is not restarted at once, to avoid
@@ -73,7 +77,13 @@ impl Engine {
             notify,
             virtual_mode: Arc::new(AtomicBool::new(false)),
             hider: Hider::new(),
+            shaping: Arc::new(ShapeStore::load()),
         }
+    }
+
+    /// Picks up changes to the shaping settings in `core.ini`.
+    pub fn reload_shaping(&self) {
+        self.shaping.reload_if_changed();
     }
 
     /// Why virtual mode cannot run, or `None` when it can.
@@ -182,10 +192,11 @@ impl Engine {
         let thread = {
             let (status, stop, notify) = (status.clone(), stop.clone(), self.notify);
             let virtual_mode = self.virtual_mode.clone();
+            let shaping = self.shaping.clone();
             std::thread::Builder::new()
                 .name("senso-reader".into())
                 .spawn(move || {
-                    reader(info, &status, &stop, &virtual_mode, notify);
+                    reader(info, &status, &stop, &virtual_mode, &shaping, notify);
                     lock(&status).connected = false;
                     notify.status_changed();
                 })
@@ -259,6 +270,7 @@ fn reader(
     status: &Mutex<DeviceStatus>,
     stop: &AtomicBool,
     virtual_mode: &AtomicBool,
+    shaping: &ShapeStore,
     notify: Notifier,
 ) {
     let mut device = match HidDevice::open(&info) {
@@ -294,6 +306,7 @@ fn reader(
     let mut link: Option<(Link, Instant)> = None;
     let mut next_attempt = Instant::now();
     let mut usb = [0u8; senso_proto::input::USB_LEN];
+    let mut shaper = (0, Arc::new(senso_shape::Shaper::new(&Default::default())));
 
     while !stop.load(Ordering::Relaxed) {
         if virtual_mode.load(Ordering::Relaxed) {
@@ -342,6 +355,8 @@ fn reader(
         if let Some((l, _)) = &link
             && senso_proto::bridge::usb_input(&buf[..n], bluetooth, &mut usb).is_ok()
         {
+            shaping.refresh(&mut shaper);
+            shaper.1.apply(&mut usb);
             l.pad.push_input(&usb);
         }
 

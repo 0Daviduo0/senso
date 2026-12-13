@@ -119,18 +119,24 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
   - attivazione e disattivazione a caldo: pad pronto in circa 20 ms, rimozione immediata.
   - un gioco con supporto DualSense nativo vede il controller; comandi, trigger adattivi e luce funzionano via BT (verificato dall'utente).
 
-### Fase 4 — Zone morte e curve
-- Levette:
-  - zona morta radiale, assiale e radiale scalata;
-  - zona morta esterna;
-  - anti-deadzone;
-  - curva di risposta (lineare, esponenziale, punti personalizzati);
-  - inversione degli assi.
-- Trigger:
-  - inizio e fine corsa;
-  - curva;
-  - nessuna modifica all'effetto adattivo, che resta del gioco.
-- Anteprima dal vivo nell'app: cerchio della levetta con la posizione grezza e quella elaborata.
+### Fase 4 — Zone morte e curve ✅
+- Crate `senso-shape`, separato dal protocollo perché usa la matematica in virgola mobile di `std`. Lo usano il motore e `sensoctl`.
+- Levette, in quest'ordine:
+  1. valori 0-255 portati a -1..1, con l'inversione degli assi scelti;
+  2. zona morta interna ed esterna. La interna può essere `radial` (zero nel cerchio, poi distanza grezza), `axial` (asse per asse, riscalata) o `scaled` (radiale riscalata, senza salto al bordo). La esterna fa valere come leva a fondo l'ultimo tratto;
+  3. curva di risposta sulla distanza dal centro: lineare, esponenziale (`x^e`, e in 0.2-5) o fino a 16 punti con interpolazione lineare. La direzione non cambia, quindi le diagonali restano diagonali;
+  4. anti-deadzone: la distanza minima in uscita appena la levetta esce dalla zona morta.
+  Oltre la leva a fondo (gli angoli della guida) la distanza resta quella grezza, così gli angoli arrivano ancora agli angoli.
+- Trigger: inizio e fine corsa più curva, precalcolati in una tabella da 256 valori. I bit digitali L2/R2 seguono la corsa elaborata. L'effetto adattivo resta del gioco.
+- Una levetta o un trigger lasciato ai valori di default passa invariato, byte per byte.
+- Impostazioni in `core.ini`, accanto a `virtual`:
+  - chiavi `left.*`, `right.*`, `l2.*`, `r2.*`; frazioni scritte come `0.1` o `10%`;
+  - un valore non valido resta al default e finisce nel log;
+  - salvare `virtual` dalla tray riscrive solo quella riga.
+- Ricarica a caldo: la tray controlla la data di modifica del file ogni secondo e pubblica un nuovo `Shaper`. I thread di lettura confrontano un contatore atomico a ogni report e prendono il lock solo quando cambia.
+- `sensoctl shape` mostra, cambia (`set`) e toglie (`unset`) le chiavi, e rifiuta i valori che il motore ignorerebbe. `sensoctl preview` mostra i valori grezzi ed elaborati dal vivo, con le impostazioni rilette ogni secondo.
+- L'anteprima grafica con il cerchio della levetta passa alla fase 5. Serve l'app WinUI 3 e un canale con il motore, perché con il pad virtuale attivo solo il motore vede i valori grezzi.
+- Verificato via Bluetooth: con `left.deadzone=scaled` e `left.inner=45%` il drift a riposo della levetta sinistra (150,130) arriva al gioco come 128,128 entro un secondo dalla modifica, senza riavviare il motore.
 
 ### Fase 5 — Profili per gioco e app WinUI 3
 - Watcher dei processi (ETW `Microsoft-Windows-Kernel-Process`, o polling leggero ogni 2 s). Il profilo cambia all'avvio del gioco.

@@ -1,15 +1,11 @@
 //! Engine settings kept between runs, in `%LOCALAPPDATA%\Senso\core.ini`
-//! as `key=value` lines. Profiles replace this in phase 5.
+//! as `key=value` lines. The same file holds the shaping settings (see
+//! `senso_shape::config`), so saving rewrites only the engine's own keys.
+//! Profiles replace this in phase 5.
 
 use std::fs;
-use std::path::PathBuf;
 
-fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    let dir = PathBuf::from(base).join("Senso");
-    fs::create_dir_all(&dir).ok()?;
-    Some(dir.join("core.ini"))
-}
+use senso_shape::config;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -19,27 +15,24 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        let text = path()
-            .and_then(|p| fs::read_to_string(p).ok())
-            .unwrap_or_default();
-        Self::parse(&text)
+        Self::parse(&config::read())
     }
 
     fn parse(text: &str) -> Self {
         let mut s = Self::default();
-        for line in text.lines() {
-            if let Some((k, v)) = line.split_once('=')
-                && k.trim() == "virtual"
-            {
-                s.virtual_pad = v.trim() == "1";
+        for (k, v) in text.lines().filter_map(config::split_line) {
+            if k == "virtual" {
+                s.virtual_pad = v == "1";
             }
         }
         s
     }
 
     pub fn save(&self) {
-        if let Some(p) = path() {
-            let _ = fs::write(p, format!("virtual={}\n", u8::from(self.virtual_pad)));
+        if let Some(p) = config::path() {
+            let text = config::read();
+            let value = if self.virtual_pad { "1" } else { "0" };
+            let _ = fs::write(p, config::set_key(&text, "virtual", Some(value)));
         }
     }
 }
@@ -52,6 +45,7 @@ mod tests {
     fn parse() {
         assert!(Settings::parse("virtual=1\n").virtual_pad);
         assert!(!Settings::parse("virtual = 0").virtual_pad);
+        assert!(Settings::parse("left.inner=5%\nvirtual = 1 # on").virtual_pad);
         assert!(!Settings::parse("").virtual_pad);
     }
 }

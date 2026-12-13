@@ -8,6 +8,7 @@ version = "0.0.1"
 dependencies = [
  "senso-hid",
  "senso-proto",
+ "senso-shape",
 ]
 
 [[package]]
@@ -16,6 +17,7 @@ version = "0.0.1"
 dependencies = [
  "senso-hid",
  "senso-proto",
+ "senso-shape",
  "windows-sys",
 ]
 
@@ -30,6 +32,13 @@ dependencies = [
 [[package]]
 name = "senso-proto"
 version = "0.0.1"
+
+[[package]]
+name = "senso-shape"
+version = "0.0.1"
+dependencies = [
+ "senso-proto",
+]
 
 [[package]]
 name = "windows-link"

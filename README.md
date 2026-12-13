@@ -2,7 +2,7 @@
 
 Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetooth.
 
-> Stato: **fase 3**. Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. In passthrough non scrive mai al controller. Zone morte e profili arrivano nelle fasi successive. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
+> Stato: **fase 4**. Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. Sul pad virtuale applica zone morte, curve e corsa dei trigger, configurabili a caldo. In passthrough non scrive mai al controller. Profili per gioco e app arrivano nella fase 5. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
 
 ## Obiettivi
 
@@ -29,6 +29,7 @@ Per i giochi con anti-cheat kernel c'è la modalità **passthrough**: nessun dis
 |---|---|
 | `crates/senso-proto` | Protocollo DualSense: report, CRC, effetti dei trigger. Niente I/O |
 | `crates/senso-hid` | Accesso HID Win32: enumerazione, lettura, scrittura, feature report |
+| `crates/senso-shape` | Zone morte, curve, inversione assi e corsa dei trigger, con la loro configurazione |
 | `crates/senso-core` | Motore in tray: rilevamento dei controller, lettura ad alta priorità, pad virtuale USB/IP, HidHide, inoltro degli output |
 | `crates/senso-cli` | Strumento diagnostico `sensoctl` |
 | `app/Senso` | Interfaccia WinUI 3 (.NET 10, Windows App SDK) |
@@ -61,6 +62,28 @@ Richiede [usbip-win2](https://github.com/vadimgrn/usbip-win2) 0.9.8.1, 0.9.8.0 o
 - Per i giochi su Steam, Steam Input va disattivato, altrimenti Steam prende il controller.
 - Per ora il pad virtuale espone solo la funzione HID: niente altoparlante, microfono e vibrazione HD (fase 6).
 
+### Zone morte e curve
+
+Valgono per il pad virtuale e stanno in `%LOCALAPPDATA%\Senso\core.ini`. Il motore rilegge il file ogni secondo, quindi le modifiche valgono subito, anche a gioco aperto. Una levetta o un trigger senza chiavi passa invariato, byte per byte.
+
+```ini
+left.deadzone = scaled      # off | radial | axial | scaled
+left.inner = 8%             # raggio della zona morta interna, 0-90%
+left.outer = 3%             # bordo che vale già come leva a fondo, 0-50%
+left.anti = 0%              # anti-deadzone, 0-90%
+left.curve = exp 1.5        # linear | exp E (0.2-5) | points x:y x:y ...
+left.invert = none          # none | x | y | xy
+r2.start = 5%               # corsa ignorata all'inizio
+r2.end = 90%                # corsa che vale già come premuto a fondo
+r2.curve = linear
+```
+
+Le chiavi delle levette sono `left.*` e `right.*`, quelle dei trigger `l2.*` e `r2.*`. Si possono scrivere a mano o con `sensoctl shape set`. Un valore non valido viene ignorato e segnalato nel log.
+
+- Le curve agiscono sulla distanza dal centro, non sui singoli assi: le diagonali restano diagonali.
+- I bit digitali L2/R2 seguono la corsa elaborata.
+- L'effetto adattivo dei trigger resta del gioco.
+
 ## Strumento diagnostico
 
 ```powershell
@@ -72,7 +95,13 @@ sensoctl light "#FF0078" --player 1
 sensoctl trigger right feedback 0 8
 sensoctl trigger left weapon 2 6 8
 sensoctl reset
+sensoctl shape                          # zone morte e curve attive
+sensoctl shape set left.inner 10%       # cambia una chiave in core.ini
+sensoctl shape unset all                # torna all'input grezzo
+sensoctl preview                        # valori grezzi ed elaborati dal vivo
 ```
+
+`preview` mostra i valori grezzi accanto a quelli elaborati solo con il pad virtuale spento. Con il pad virtuale acceso, `sensoctl` vede solo il pad virtuale, quindi mostra i valori già elaborati.
 
 ## Riferimenti
 

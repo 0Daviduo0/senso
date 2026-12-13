@@ -3,6 +3,8 @@
 //! Talks to the controller directly through HID, without the engine. Useful
 //! to check the protocol layer on real hardware over USB and Bluetooth.
 
+mod shape;
+
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -29,8 +31,27 @@ USAGE:
   sensoctl trigger <left|right|both> raw <11 hex bytes>
   sensoctl rumble <left 0-255> <right 0-255> [--ms N]
   sensoctl reset
+  sensoctl preview [--seconds N]
+  sensoctl shape
+  sensoctl shape set <KEY> <VALUE>
+  sensoctl shape unset <KEY|all>
 
-Options for every command except list:
+`preview` shows raw and shaped stick and trigger values live. `shape`
+shows and changes the engine's deadzones and curves in
+%LOCALAPPDATA%\\Senso\\core.ini; the engine picks changes up within a second.
+
+Shape keys (fractions as 0.1 or 10%):
+  left.deadzone, right.deadzone   off | radial | axial | scaled
+  left.inner, right.inner         inner deadzone radius, 0-90%
+  left.outer, right.outer         band that counts as full deflection, 0-50%
+  left.anti, right.anti           anti-deadzone, 0-90%
+  left.curve, right.curve         linear | exp E (0.2-5) | points x:y x:y ...
+  left.invert, right.invert       none | x | y | xy
+  l2.start, r2.start              travel ignored at the start, 0-90%
+  l2.end, r2.end                  travel that counts as fully pressed
+  l2.curve, r2.curve              as for sticks
+
+Options for every command except list and shape:
   --device N    use the N-th controller from `sensoctl list` (default 0)
 ";
 
@@ -55,6 +76,8 @@ fn main() -> ExitCode {
         "trigger" => with_device(device_index, |d| trigger(d, rest)),
         "rumble" => with_device(device_index, |d| rumble(d, rest)),
         "reset" => with_device(device_index, reset),
+        "preview" => with_device(device_index, |d| shape::preview(d, rest)),
+        "shape" => shape::shape(&rest),
         "help" | "-h" | "--help" => {
             print!("{USAGE}");
             Ok(())

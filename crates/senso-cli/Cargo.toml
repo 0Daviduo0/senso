@@ -17,3 +17,4 @@ workspace = true
 [dependencies]
 senso-proto.workspace = true
 senso-hid.workspace = true
+senso-shape.workspace = true

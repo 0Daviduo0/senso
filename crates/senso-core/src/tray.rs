@@ -37,6 +37,9 @@ const TIMER_RESCAN: usize = 1;
 /// Coalesces bursts of device notifications into one rescan.
 const RESCAN_DELAY_MS: u32 = 300;
 const RETRY_DELAY_MS: u32 = 2100;
+/// Checks `core.ini` for new shaping settings.
+const TIMER_SETTINGS: usize = 2;
+const SETTINGS_POLL_MS: u32 = 1000;
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
@@ -119,6 +122,7 @@ pub fn run() -> i32 {
         }
         (*app).add_icon();
         (*app).rescan();
+        SetTimer(hwnd, TIMER_SETTINGS, SETTINGS_POLL_MS, None);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -358,6 +362,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         match msg {
             WM_APP_DEVICES => {
                 SetTimer(hwnd, TIMER_RESCAN, RESCAN_DELAY_MS, None);
+                0
+            }
+            WM_TIMER if wparam == TIMER_SETTINGS => {
+                app.engine.reload_shaping();
                 0
             }
             WM_TIMER if wparam == TIMER_RESCAN => {
