@@ -43,22 +43,26 @@ pub const FRAME_BYTES: usize = FRAME_SAMPLES * 2;
 
 const TAG_CONTROL: u8 = 0x11 | 0x80;
 const TAG_HAPTICS: u8 = 0x12 | 0x80;
-/// Flags of the control block: haptics on, microphone off.
+/// Flags of the control block: haptics on. Bit 0 of every control block
+/// turns the controller's microphone on; it then streams Opus in input
+/// report `0x31` (see [`crate::input::mic_frame`]).
 const CONTROL_FLAGS: u8 = 0b0110_0110;
+
 /// Controller-side buffer, in samples, as DS5Dongle sends it.
 const BUFFER: u8 = 48;
 const SAMPLES_AT: usize = 10;
 
 /// Builds a haptics report carrying one frame. `seq` is the 4-bit output
-/// sequence shared with report `0x31`; `counter` goes up by one per frame.
-pub fn write(seq: u8, counter: u8, frame: &[i8; FRAME_BYTES], out: &mut [u8; BT_LEN]) {
+/// sequence shared with report `0x31`; `counter` goes up by one per frame;
+/// `mic` keeps the microphone on.
+pub fn write(seq: u8, counter: u8, frame: &[i8; FRAME_BYTES], mic: bool, out: &mut [u8; BT_LEN]) {
     out.fill(0);
     out[..10].copy_from_slice(&[
         BT_ID,
         (seq & 0x0F) << 4,
         TAG_CONTROL,
         4,
-        CONTROL_FLAGS,
+        CONTROL_FLAGS | u8::from(mic),
         BUFFER,
         BUFFER,
         counter,
@@ -74,11 +78,18 @@ pub fn write(seq: u8, counter: u8, frame: &[i8; FRAME_BYTES], out: &mut [u8; BT_
     crc::seal(crc::SEED_OUTPUT, out);
 }
 
-/// The audio control block DS5Dongle sends once after connecting: speaker
-/// path on, microphone off. Same report, no samples.
-pub fn write_audio_control(seq: u8, out: &mut [u8; BT_LEN]) {
+/// The audio control block DS5Dongle sends after connecting and whenever
+/// the microphone opens or closes: speaker path on, microphone as `mic`.
+/// Same report, no samples.
+pub fn write_audio_control(seq: u8, mic: bool, out: &mut [u8; BT_LEN]) {
     out.fill(0);
-    out[..5].copy_from_slice(&[BT_ID, (seq & 0x0F) << 4, 0x11 | 0x80, 1, 0b10]);
+    out[..5].copy_from_slice(&[
+        BT_ID,
+        (seq & 0x0F) << 4,
+        0x11 | 0x80,
+        1,
+        0b10 | u8::from(mic),
+    ]);
     crc::seal(crc::SEED_OUTPUT, out);
 }
 
@@ -89,7 +100,7 @@ pub const SPEAKER_LEN: usize = 398;
 pub const OPUS_FRAME_BYTES: usize = 200;
 const TAG_SPEAKER: u8 = 0x13 | 0x80;
 const TAG_HEADPHONES: u8 = 0x16 | 0x80;
-/// Flags of the control block in `0x36`: speaker on, microphone off.
+/// Flags of the control block in `0x36`: speaker on, microphone bit clear.
 const SPEAKER_CONTROL_FLAGS: u8 = 0b1111_1110;
 
 /// Builds report `0x36`: one haptic frame and one Opus frame. `counter`
@@ -101,6 +112,7 @@ pub fn write_speaker(
     frame: &[i8; FRAME_BYTES],
     opus: &[u8; OPUS_FRAME_BYTES],
     headphones: bool,
+    mic: bool,
     out: &mut [u8; SPEAKER_LEN],
 ) {
     out.fill(0);
@@ -109,7 +121,7 @@ pub fn write_speaker(
         (seq & 0x0F) << 4,
         TAG_CONTROL,
         7,
-        SPEAKER_CONTROL_FLAGS,
+        SPEAKER_CONTROL_FLAGS | u8::from(mic),
         BUFFER,
         BUFFER,
         BUFFER,
@@ -276,12 +288,14 @@ mod tests {
         frame[1] = 127;
         frame[63] = -128;
         let mut out = [0u8; BT_LEN];
-        write(3, 9, &frame, &mut out);
+        write(3, 9, &frame, false, &mut out);
         assert_eq!(out[..10], [0x32, 0x30, 0x91, 4, 0x66, 48, 48, 9, 0x92, 64]);
         assert_eq!(out[10..12], [0xFF, 0x7F]);
         assert_eq!(out[73], 0x80);
         assert!(out[74..138].iter().all(|&b| b == 0));
         assert!(crc::verify(crc::SEED_OUTPUT, &out));
+        write(3, 9, &frame, true, &mut out);
+        assert_eq!(out[4], 0x67);
     }
 
     #[test]
@@ -293,7 +307,7 @@ mod tests {
         opus[0] = 0xAB;
         opus[199] = 0xCD;
         let mut out = [0u8; SPEAKER_LEN];
-        write_speaker(2, 7, &frame, &opus, false, &mut out);
+        write_speaker(2, 7, &frame, &opus, false, false, &mut out);
         assert_eq!(
             out[..13],
             [0x36, 0x20, 0x91, 7, 0xFE, 48, 48, 48, 48, 48, 7, 0x92, 64]
@@ -304,8 +318,8 @@ mod tests {
         assert_eq!(out[278], 0xCD);
         assert!(out[279..394].iter().all(|&b| b == 0));
         assert!(crc::verify(crc::SEED_OUTPUT, &out));
-        write_speaker(2, 7, &frame, &opus, true, &mut out);
-        assert_eq!(out[77], 0x96);
+        write_speaker(2, 7, &frame, &opus, true, true, &mut out);
+        assert_eq!((out[4], out[77]), (0xFF, 0x96));
     }
 
     #[test]
@@ -331,8 +345,10 @@ mod tests {
     #[test]
     fn audio_control() {
         let mut out = [0u8; BT_LEN];
-        write_audio_control(0, &mut out);
+        write_audio_control(0, false, &mut out);
         assert_eq!(out[..5], [0x32, 0x00, 0x91, 1, 2]);
         assert!(crc::verify(crc::SEED_OUTPUT, &out));
+        write_audio_control(0, true, &mut out);
+        assert_eq!(out[4], 3);
     }
 }

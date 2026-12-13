@@ -462,12 +462,19 @@ fn reader(info: DeviceInfo, ctx: &Reader) {
                 light_sent = Some(light);
             }
         }
+        if bluetooth && let Some(opus) = senso_proto::input::mic_frame(&buf[..n]) {
+            if let Some((l, _)) = &link {
+                l.push_mic(opus);
+            }
+            continue;
+        }
         if senso_proto::bridge::usb_input(&buf[..n], bluetooth, &mut usb).is_ok() {
             let raw = axes(&usb);
             published.1.shaper.apply(&mut usb);
             live.set(raw, axes(&usb));
             if let Some((l, _)) = &link {
                 l.pad.push_input(&usb);
+                l.on_input(&usb);
             }
         }
 

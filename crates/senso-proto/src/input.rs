@@ -211,6 +211,23 @@ pub enum ParseError {
 
 /// Locates the 63-byte body of a full input report, checking the CRC on
 /// Bluetooth.
+/// Bytes of one Opus frame from the controller's microphone.
+pub const MIC_OPUS_BYTES: usize = 71;
+/// Bit of the byte after the id that marks a microphone report.
+const MIC_FLAG: u8 = 1 << 1;
+const MIC_AT: usize = 3;
+
+/// The microphone's Opus frame (mono, 48 kHz), when a Bluetooth `0x31`
+/// carries one instead of the controller state. The controller sends these
+/// while the microphone bit of the audio control block is on. Layout from
+/// DS5Dongle; no code is copied.
+pub fn mic_frame(report: &[u8]) -> Option<&[u8; MIC_OPUS_BYTES]> {
+    if report.first() != Some(&BT_ID) || report.get(1)? & MIC_FLAG == 0 {
+        return None;
+    }
+    report.get(MIC_AT..MIC_AT + MIC_OPUS_BYTES)?.try_into().ok()
+}
+
 pub fn body(report: &[u8]) -> Result<&[u8], ParseError> {
     match report.first() {
         Some(&USB_ID) if report.len() >= USB_LEN => Ok(&report[USB_BODY..USB_BODY + BODY_LEN]),
@@ -305,6 +322,21 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_frame_only_when_flagged() {
+        let mut r = [0u8; BT_LEN];
+        r[0] = BT_ID;
+        r[3] = 0xAA;
+        r[73] = 0xBB;
+        assert!(mic_frame(&r).is_none());
+        r[1] = 0x02;
+        let f = mic_frame(&r).unwrap();
+        assert_eq!((f[0], f[70]), (0xAA, 0xBB));
+        assert!(mic_frame(&r[..70]).is_none());
+        r[0] = USB_ID;
+        assert!(mic_frame(&r).is_none());
+    }
 
     fn usb_report() -> [u8; USB_LEN] {
         let mut r = [0u8; USB_LEN];

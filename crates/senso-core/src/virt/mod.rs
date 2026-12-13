@@ -15,13 +15,15 @@
 //!
 //! With the audio layout the pad also has the wired controller's speaker
 //! (isochronous OUT, where games put HD haptics on channels 3-4) and
-//! microphone (isochronous IN, answered with silence). A host controller
+//! microphone (isochronous IN, fed by [`VirtualPad::push_mic`], silent
+//! otherwise). A host controller
 //! moves one isochronous packet per millisecond, and Windows' USB audio
 //! driver keeps its clock by that pace, so the pacer thread completes each
 //! isochronous URB only when its packets would have been sent. The speaker
 //! samples themselves go to the audio sink as soon as they arrive.
 
 mod descriptors;
+mod mic;
 pub mod vhci;
 mod wire;
 
@@ -57,6 +59,8 @@ pub enum AudioEvent<'a> {
     SpeakerStopped,
     /// The host set the speaker's volume (1/256 dB) or mute.
     SpeakerVolume { volume: i16, mute: bool },
+    /// The host opened (`true`) or closed the microphone stream.
+    Mic(bool),
 }
 
 /// Called with the virtual speaker's audio. Giving one selects the audio
@@ -145,6 +149,7 @@ struct Shared {
     /// Frame numbers count milliseconds from here.
     epoch: Instant,
     state: Mutex<State>,
+    mic: Mutex<mic::MicQueue>,
     features: Mutex<Features>,
     on_output: OutputSink,
     on_audio: Option<AudioSink>,
@@ -156,6 +161,10 @@ struct Shared {
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn mic(&self) -> MutexGuard<'_, mic::MicQueue> {
+        self.mic.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -206,6 +215,7 @@ impl VirtualPad {
                     volume: VOLUME_MAX,
                 }; 2],
             }),
+            mic: Mutex::new(mic::MicQueue::default()),
             features: Mutex::new(features),
             on_output,
             on_audio,
@@ -251,6 +261,16 @@ impl VirtualPad {
             attach: Some(attach),
             pacer,
         })
+    }
+
+    /// True while the host has muted the virtual microphone.
+    pub fn mic_muted(&self) -> bool {
+        self.shared.state().units[1].mute != 0
+    }
+
+    /// Queues microphone audio, mono 16-bit at 48 kHz, for the host.
+    pub fn push_mic(&self, mono: &[i16]) {
+        self.shared.mic().push(mono);
     }
 
     /// Sends one wired input report (`0x01`, 64 bytes) to the game.
@@ -430,15 +450,21 @@ fn session(s: &Shared, stream: TcpStream) {
             }
         }
     }
-    let speaking = {
+    let alt = {
         let mut st = s.state();
         st.conn = None;
         st.held.clear();
         st.cursor = [None; 3];
-        std::mem::take(&mut st.alt)[d::IF_SPEAKER as usize] != 0
+        std::mem::take(&mut st.alt)
     };
-    if speaking && let Some(a) = &s.on_audio {
-        a(AudioEvent::SpeakerStopped);
+    if let Some(a) = &s.on_audio {
+        if alt[d::IF_SPEAKER as usize] != 0 {
+            a(AudioEvent::SpeakerStopped);
+        }
+        if alt[d::IF_MIC as usize] != 0 {
+            s.mic().clear();
+            a(AudioEvent::Mic(false));
+        }
     }
     if !s.stop.load(Ordering::Acquire) {
         log!("virtual controller {}: driver disconnected", s.serial);
@@ -530,8 +556,11 @@ fn submit(s: &Shared, u: Submit) {
         (d::EP_MIC, wire::DIR_IN) if s.layout.audio && !u.packets.is_empty() => {
             let size = |p: &IsoPacket| p.length.min(d::MIC_PACKET);
             let total: u32 = u.packets.iter().map(size).sum();
-            let silence = vec![0u8; total as usize];
-            hold(s, &u, &silence, |i| size(&u.packets[i]));
+            let mut pcm = vec![0u8; total as usize];
+            let unit = s.state().units[1];
+            s.mic()
+                .fill(&mut pcm, mic::gain(unit.volume, unit.mute != 0));
+            hold(s, &u, &pcm, |i| size(&u.packets[i]));
         }
         (0, dir) => {
             let answer = control(s, &u);
@@ -629,6 +658,17 @@ fn set_interface(s: &Shared, interface: u8, alt: u8) -> Option<Vec<u8>> {
             && let Some(a) = &s.on_audio
         {
             a(AudioEvent::SpeakerStopped);
+        }
+    }
+    if interface == d::IF_MIC && before != alt {
+        log!(
+            "virtual controller {}: microphone {}",
+            s.serial,
+            if alt == 1 { "open" } else { "closed" }
+        );
+        s.mic().clear();
+        if let Some(a) = &s.on_audio {
+            a(AudioEvent::Mic(alt == 1));
         }
     }
     Some(Vec::new())

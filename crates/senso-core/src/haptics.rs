@@ -25,6 +25,10 @@
 //!   `0x32`. The Windows volume and mute of the virtual speaker go to the
 //!   controller in report `0x31`, which also mutes the speaker and the
 //!   headphone jack while nothing plays: an open amplifier hisses quietly.
+//! - **Microphone.** While the host has the virtual microphone open, every
+//!   control block asks the controller for its microphone, and opening or
+//!   closing it sends the audio control block again. The sound itself comes
+//!   back in input reports, handled by the reader.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU8, Ordering};
@@ -62,6 +66,8 @@ struct Shared {
     /// Windows volume of the virtual speaker, 1/256 dB, and its mute.
     volume: AtomicI16,
     mute: AtomicBool,
+    /// The host has the virtual microphone open.
+    mic: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -109,6 +115,7 @@ impl Haptics {
             speaker,
             volume: AtomicI16::new(0),
             mute: AtomicBool::new(false),
+            mic: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let thread = {
@@ -157,6 +164,7 @@ impl Haptics {
                 shared.volume.store(volume, Ordering::Relaxed);
                 shared.mute.store(mute, Ordering::Relaxed);
             }
+            AudioEvent::Mic(open) => shared.mic.store(open, Ordering::Relaxed),
         })
     }
 }
@@ -231,7 +239,8 @@ fn sender(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
     };
     let next_seq = || seq.fetch_add(1, Ordering::Relaxed) & 0x0F;
 
-    haptics::write_audio_control(next_seq(), &mut report);
+    let mut mic = shared.mic.load(Ordering::Relaxed);
+    haptics::write_audio_control(next_seq(), mic, &mut report);
     if let Err(e) = write(&report) {
         log!("controller {}: haptics unavailable: {e}", info.serial);
         return;
@@ -293,9 +302,17 @@ fn sender(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
                 }
             }
         }
+        let mic_now = shared.mic.load(Ordering::Relaxed);
+        if mic_now != mic {
+            mic = mic_now;
+            haptics::write_audio_control(next_seq(), mic, &mut report);
+            if let Err(e) = write(&report) {
+                log!("controller {}: microphone switch failed: {e}", info.serial);
+            }
+        }
         let Tick::Send(frame) = tick else { continue };
         if last_sent.elapsed() > REOPEN_AFTER {
-            haptics::write_audio_control(next_seq(), &mut report);
+            haptics::write_audio_control(next_seq(), mic, &mut report);
             let _ = write(&report);
             counter = 0;
         }
@@ -308,12 +325,13 @@ fn sender(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
                     &frame,
                     opus,
                     false,
+                    mic,
                     &mut speaker_report,
                 );
                 write(&speaker_report)
             }
             None => {
-                haptics::write(next_seq(), counter, &frame, &mut report);
+                haptics::write(next_seq(), counter, &frame, mic, &mut report);
                 write(&report)
             }
         };

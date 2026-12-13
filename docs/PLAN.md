@@ -158,7 +158,7 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
   - dall'app, zona morta "radiale scalata" al 20% sulla levetta sinistra: il file cambia, il motore la applica entro un secondo e l'anteprima mostra 148,129 grezzo → 128,128 al gioco;
   - tutte le pagine si aprono senza errori.
 
-### Fase 6 (opzionale) — Haptics e altoparlante via BT ✅ (microfono escluso)
+### Fase 6 (opzionale) — Haptics, altoparlante e microfono via BT ✅
 - **Pad virtuale composito.** La configurazione USB è quella del DualSense cablato, byte per byte (227 byte, dal dump `config.bin` di dualsense-bluetooth-as-usb): interfaccia 0 controllo audio UAC 1.0, 1 altoparlante (iso OUT `0x01`, 4 canali, 16 bit, 48 kHz, 392 byte), 2 microfono (iso IN `0x82`, 2 canali), 3 HID. Unica differenza: `bInterval` HID 4 invece di 6, come nella fase 3. Seriale `SENSOVAn`, diversa da quella del layout solo HID (`SENSOVn`, con `audio = 0`), così Windows non confonde i driver già installati.
 - **USB/IP isocrono.** Si leggono i descrittori dei pacchetti che seguono il payload OUT. `RET_SUBMIT` riporta `start_frame`, il numero di pacchetti e un descrittore per pacchetto; per l'IN il payload è compatto, senza buchi. Un host controller muove un pacchetto per millisecondo, e il driver audio di Windows tiene il tempo su quello: un thread completa ogni URB isocrono solo quando i suoi pacchetti sarebbero partiti. I campioni invece vanno avanti subito. Il microfono risponde con silenzio.
 - **Richieste UAC.** `SET_INTERFACE` sulle alternate 0/1 (apre e chiude lo stream), mute e volume delle unità 2 e 5 (letti e restituiti, ma senza effetto: la vibrazione non deve seguire il volume), frequenza dell'endpoint fissa a 48 kHz.
@@ -172,7 +172,10 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
 - **Altoparlante BT.** Canali 1-2 a blocchi di 512 frame (la durata di un frame haptics, 10,7 ms) → resample lineare a 480 → Opus 10 ms, solo CELT (`RestrictedLowDelay`), CBR 160 kbit/s = 200 byte, complessità 0. Encoder `opus-pure`: Rust puro, senza C né dipendenze. Ogni frame haptics parte con un frame Opus nel report `0x36` da 398 byte (blocco `0x13` altoparlante, `0x16` cuffie); senza Opus pronto parte il solito `0x32`. Coda di 4 frame al massimo; dopo che si svuota riparte con 2.
 - **Volume e mute.** All'avvio `0x31` con controllo audio e noise cancelling (`0x08`), altrimenti il controller attenua l'altoparlante. Volume e mute dell'unità 2 arrivano dal pad virtuale e vanno al controller in `0x31` come 100 + dB, tra 0 e 100. Senza suono da mezzo secondo altoparlante e cuffie vengono mutati, perché l'amplificatore aperto fruscia. Nel silenzio non si codifica nulla.
 - Verificato via Bluetooth: un La a 440 Hz e una scala sui canali 1-2 del pad virtuale si sentono dall'altoparlante del controller.
-- **Non fatto:** il microfono (Opus dal controller verso il pad) e l'uscita cuffie, che oggi va sempre al blocco altoparlante; il report doppio `0x39` non serve.
+- **Microfono BT.** Quando Windows apre l'interfaccia del microfono, il blocco di controllo `0x11` riparte con il bit 0 acceso, e lo tiene in ogni `0x32`/`0x36`. Il controller allora manda report d'ingresso `0x31` con il bit 1 del byte dopo l'ID acceso e un frame Opus mono da 71 byte dall'offset 3, al posto dello stato. Il lettore li separa, `opus-pure` li decodifica a 48 kHz e una coda mono (parte a 50 ms, oltre ~128 ms torna a 50) riempie l'endpoint `0x82` in stereo, con volume e mute dell'unità 5 applicati in digitale.
+- **Tasto mute.** Una pressione muta o riattiva il microfono, come su console. Il LED si accende se il microfono è mutato dal tasto o da Windows.
+- Verificato via Bluetooth: voce registrata dal microfono del pad virtuale e riascoltata chiara; LED del mute che si accende e si spegne col tasto.
+- **Non fatto:** l'uscita cuffie, che oggi va sempre al blocco altoparlante (nessuna cuffia per provarla); il report doppio `0x39` non serve.
 
 ## 6. Rischi noti
 

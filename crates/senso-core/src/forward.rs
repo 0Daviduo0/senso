@@ -11,6 +11,10 @@
 //! Haptics: with a Bluetooth controller and audio on, the virtual pad gets
 //! its speaker and the audio goes to [`Haptics`], which shares the output
 //! sequence counter with the writer.
+//! Microphone: the controller's Opus frames, which the reader finds among
+//! the input reports, are decoded here and queued on the virtual pad. The
+//! controller's mute button mutes them, as on a console, and its LED shows
+//! that mute or the one set in Windows.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -18,8 +22,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use opus_pure::OpusDecoder;
 use senso_hid::{DeviceInfo, HidDevice};
-use senso_proto::{Transport, bridge, feature, output};
+use senso_proto::output::{MuteLed, Output};
+use senso_proto::{Transport, bridge, feature, input, output};
 
 use crate::haptics::Haptics;
 use crate::log::log;
@@ -65,6 +71,14 @@ pub struct Link {
     // stopped haptics sender.
     pub pad: VirtualPad,
     _haptics: Option<Haptics>,
+    /// Decoder for the microphone, with the haptics only.
+    mic: Option<Mutex<OpusDecoder>>,
+    /// Muted with the controller's button.
+    mic_muted: AtomicBool,
+    /// The mute button was down in the last input report.
+    mute_held: AtomicBool,
+    /// Mute LED last sent: 0 off, 1 on, 2 never sent.
+    led_sent: AtomicU8,
     shared: Arc<Shared>,
     writer: Option<JoinHandle<()>>,
 }
@@ -127,9 +141,22 @@ impl Link {
                 return Err(e);
             }
         };
+        let mic = haptics
+            .as_ref()
+            .and_then(|_| match OpusDecoder::new(48_000, 1) {
+                Ok(d) => Some(Mutex::new(d)),
+                Err(e) => {
+                    log!("controller {}: microphone decoder failed: {e}", info.serial);
+                    None
+                }
+            });
         Ok(Self {
             pad,
             _haptics: haptics,
+            mic,
+            mic_muted: AtomicBool::new(false),
+            mute_held: AtomicBool::new(false),
+            led_sent: AtomicU8::new(2),
             shared,
             writer: Some(writer),
         })
@@ -141,6 +168,54 @@ impl Link {
     /// the profile's light, for the physical controller.
     pub fn push_output(&self, report: &[u8]) {
         self.shared.push(report);
+    }
+
+    /// Decodes one Opus frame from the controller's microphone for the
+    /// virtual pad.
+    pub fn push_mic(&self, opus: &[u8]) {
+        let Some(decoder) = &self.mic else { return };
+        if self.mic_muted.load(Ordering::Relaxed) {
+            return; // the queue runs dry and the host hears silence
+        }
+        // Room for 20 ms; the controller sends 10 ms frames.
+        let mut pcm = [0i16; 960];
+        let n = {
+            let mut d = decoder.lock().unwrap_or_else(|e| e.into_inner());
+            d.decode_s16(opus, pcm.len(), &mut pcm)
+        };
+        match n {
+            Ok(n) => self.pad.push_mic(&pcm[..n]),
+            Err(e) => log!("microphone frame not decoded: {e}"),
+        }
+    }
+}
+
+impl Link {
+    /// Watches the mute button in each wired input report: a press mutes
+    /// or unmutes the microphone. Keeps the mute LED on while the
+    /// microphone is muted here or in Windows.
+    pub fn on_input(&self, usb: &[u8; input::USB_LEN]) {
+        if self.mic.is_none() {
+            return;
+        }
+        let at = input::USB_BODY + input::body::BUTTONS + 2;
+        let down = usb[at] & (input::button::MUTE >> 16) as u8 != 0;
+        if down && !self.mute_held.swap(true, Ordering::Relaxed) {
+            self.mic_muted.fetch_xor(true, Ordering::Relaxed);
+        } else if !down {
+            self.mute_held.store(false, Ordering::Relaxed);
+        }
+        let on = self.mic_muted.load(Ordering::Relaxed) || self.pad.mic_muted();
+        if self.led_sent.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
+            let out = Output {
+                mute_led: Some(if on { MuteLed::On } else { MuteLed::Off }),
+                ..Output::default()
+            };
+            let mut r = vec![0u8; output::USB_MIN_LEN];
+            r[0] = output::USB_ID;
+            r[output::USB_COMMON..].copy_from_slice(&out.common());
+            self.push_output(&r);
+        }
     }
 }
 

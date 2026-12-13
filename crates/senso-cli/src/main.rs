@@ -31,7 +31,7 @@ USAGE:
   sensoctl trigger <left|right|both> raw <11 hex bytes>
   sensoctl rumble <left 0-255> <right 0-255> [--ms N]
   sensoctl reset
-  sensoctl haptics [--hz N] [--ms N] [--volume] [--speaker-init] [--exact] [--gap MS] [--prelude FRAMES]
+  sensoctl haptics [--hz N] [--ms N] [--volume] [--speaker-init] [--exact]
   sensoctl preview [--seconds N]
   sensoctl shape
   sensoctl shape set <KEY> <VALUE>
@@ -448,9 +448,7 @@ fn rumble(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
 /// alternating left and right every half second. Options try what the
 /// controller may need first: `--volume` sends speaker and headphone volume
 /// 100 unmuted, `--speaker-init` enables audio control, `--exact` writes
-/// 142 bytes instead of padding to the collection's output length;
-/// `--gap MS` pauses before the frames and sends the audio control block
-/// again, as the engine must after a pause.
+/// 142 bytes instead of padding to the collection's output length.
 fn haptics_test(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
     use senso_proto::haptics::{self, FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE};
     if d.info.transport != Transport::Bluetooth {
@@ -465,8 +463,6 @@ fn haptics_test(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
     let volume = take_flag(&mut args, "--volume");
     let speaker_init = take_flag(&mut args, "--speaker-init");
     let exact = take_flag(&mut args, "--exact");
-    let gap: u64 = take_option(&mut args, "--gap")?.unwrap_or(0);
-    let prelude: u32 = take_option(&mut args, "--prelude")?.unwrap_or(0);
     let len = d.info.output_len;
     let mut seq = 0u8;
     let mut next_seq = || {
@@ -508,21 +504,9 @@ fn haptics_test(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
         println!("sent volume 100, unmuted");
     }
     let mut report = [0u8; haptics::BT_LEN];
-    haptics::write_audio_control(next_seq(), &mut report);
+    haptics::write_audio_control(next_seq(), false, &mut report);
     write(d, &report)?;
     let period = Duration::from_secs_f64(FRAME_SAMPLES as f64 / f64::from(SAMPLE_RATE));
-    for counter in 0..prelude {
-        haptics::write(next_seq(), counter as u8, &[0; FRAME_BYTES], &mut report);
-        write(d, &report)?;
-        std::thread::sleep(period);
-    }
-    if gap > 0 {
-        std::thread::sleep(Duration::from_millis(gap));
-        // The controller drops the haptic path after a pause: open it again.
-        haptics::write_audio_control(next_seq(), &mut report);
-        write(d, &report)?;
-    }
-
     let frames = (ms as f64 / 1000.0 / period.as_secs_f64()) as u32;
     let mut next = Instant::now();
     let mut t = 0u64;
@@ -535,7 +519,7 @@ fn haptics_test(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
             *pair = if left { [v, 0] } else { [0, v] };
             t += 1;
         }
-        haptics::write(next_seq(), counter as u8, &frame, &mut report);
+        haptics::write(next_seq(), counter as u8, &frame, false, &mut report);
         write(d, &report)?;
         next += period;
         if let Some(w) = next.checked_duration_since(Instant::now()) {
@@ -547,6 +531,7 @@ fn haptics_test(d: &mut HidDevice, mut args: Vec<String>) -> Result<()> {
             next_seq(),
             (frames + counter) as u8,
             &[0; FRAME_BYTES],
+            false,
             &mut report,
         );
         write(d, &report)?;
