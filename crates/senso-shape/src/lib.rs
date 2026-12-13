@@ -19,7 +19,7 @@
 
 pub mod config;
 
-use senso_proto::input::{USB_BODY, USB_LEN, body};
+use senso_proto::input::{AXES, Axes, USB_LEN};
 
 pub use config::Config;
 
@@ -246,23 +246,27 @@ impl Shaper {
             && self.r2.is_none()
     }
 
-    /// Shapes a wired input report (`0x01`, 64 bytes) in place.
+    /// Shapes a DualSense wired input report (`0x01`, 64 bytes) in place.
     pub fn apply(&self, report: &mut [u8; USB_LEN]) {
-        let b = USB_BODY;
-        for (stick, x) in [(&self.left, body::LX), (&self.right, body::RX)] {
+        self.apply_at(report, &AXES);
+    }
+
+    /// Shapes a wired input report whose sticks and triggers sit at `axes`.
+    pub fn apply_at(&self, report: &mut [u8; USB_LEN], axes: &Axes) {
+        for (stick, x) in [(&self.left, axes.lx), (&self.right, axes.rx)] {
             if !stick.is_identity() {
-                let (sx, sy) = stick.apply(report[b + x], report[b + x + 1]);
-                report[b + x] = sx;
-                report[b + x + 1] = sy;
+                let (sx, sy) = stick.apply(report[x], report[x + 1]);
+                report[x] = sx;
+                report[x + 1] = sy;
             }
         }
         // The digital L2/R2 bits follow the shaped travel, so a game that
         // reads the button sees the same press as one that reads the axis.
-        let buttons = b + body::BUTTONS + 1;
-        for (table, axis, bit) in [(&self.l2, body::L2, L2_BIT), (&self.r2, body::R2, R2_BIT)] {
+        let buttons = axes.l2_r2_buttons;
+        for (table, axis, bit) in [(&self.l2, axes.l2, L2_BIT), (&self.r2, axes.r2, R2_BIT)] {
             if let Some(t) = table {
-                let v = t[usize::from(report[b + axis])];
-                report[b + axis] = v;
+                let v = t[usize::from(report[axis])];
+                report[axis] = v;
                 if v > 0 {
                     report[buttons] |= bit;
                 } else {
@@ -276,6 +280,7 @@ impl Shaper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use senso_proto::input::{USB_BODY, body};
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
@@ -423,6 +428,27 @@ mod tests {
         shaper.apply(&mut r);
         assert_eq!(r[USB_BODY + body::L2], 255);
         assert_eq!(r[buttons], 0x01 | L2_BIT);
+    }
+
+    #[test]
+    fn dualshock4_layout_is_shaped() {
+        let config = Config {
+            l2: Trigger {
+                start: 0.2,
+                ..Trigger::default()
+            },
+            ..Config::default()
+        };
+        let shaper = Shaper::new(&config);
+        let axes = senso_proto::ds4::AXES;
+        let mut r = senso_proto::ds4::idle_input();
+        r[axes.l2] = 30;
+        r[axes.l2_r2_buttons] = L2_BIT;
+        shaper.apply_at(&mut r, &axes);
+        assert_eq!(r[axes.l2], 0);
+        assert_eq!(r[axes.l2_r2_buttons], 0);
+        // The DualSense L2 offset of the same report is untouched.
+        assert_eq!(r[AXES.l2], 0x08);
     }
 
     #[test]

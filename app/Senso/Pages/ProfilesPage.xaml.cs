@@ -46,8 +46,8 @@ public sealed partial class ProfilesPage : Page
         ExeBox.Text = string.Join("; ", ProfileStore.Exes(_selected));
 
         var modes = IsDefault
-            ? new[] { ("DualSense virtuale", "1"), ("Passthrough", "0") }
-            : new[] { ("Come il Predefinito", ""), ("DualSense virtuale", "virtual"), ("Passthrough", "passthrough") };
+            ? new[] { ("Controller virtuale", "1"), ("Passthrough", "0") }
+            : new[] { ("Come il Predefinito", ""), ("Controller virtuale", "virtual"), ("Passthrough", "passthrough") };
         ModeBox.Items.Clear();
         foreach (var (label, tag) in modes)
         {

@@ -122,7 +122,7 @@ public static class EngineClient
     {
         var devices = r.GetProperty("devices").EnumerateArray().Select(d => new DeviceStatus(
             Str(d, "serial") ?? "",
-            Str(d, "product") ?? "DualSense",
+            Str(d, "product") ?? "Controller",
             Str(d, "transport") ?? "",
             d.GetProperty("battery").ValueKind == JsonValueKind.Number ? d.GetProperty("battery").GetInt32() : null,
             d.GetProperty("charging").GetBoolean(),

@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use senso_proto::Model;
 use senso_proto::output::{self, Output, PLAYER_PATTERNS, Rgb};
 use senso_shape::{Config, config};
 
@@ -130,7 +131,19 @@ impl Light {
         self.rgb.is_some() || self.player.is_some()
     }
 
-    /// Wired output report (`0x02`) that sets only the light.
+    /// Wired output report that sets only the light, for `model`. A
+    /// DualShock 4 has no player LEDs: with only those set, `None`.
+    pub fn report_for(&self, model: Model) -> Option<Vec<u8>> {
+        match model {
+            Model::DualSense => Some(self.report()),
+            Model::DualShock4 => {
+                let c = self.rgb?;
+                Some(senso_proto::ds4::light_report(c.r, c.g, c.b).to_vec())
+            }
+        }
+    }
+
+    /// Wired DualSense output report (`0x02`) that sets only the light.
     pub fn report(&self) -> Vec<u8> {
         let out = Output {
             lightbar: self.rgb,

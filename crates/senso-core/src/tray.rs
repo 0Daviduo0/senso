@@ -228,7 +228,7 @@ impl App {
         if let Some(p) = prev {
             let name = a.profile.as_deref().unwrap_or("Predefinito");
             let mode = if self.engine.virtual_mode() {
-                "DualSense virtuale"
+                "Controller virtuale"
             } else {
                 "Passthrough"
             };
@@ -297,7 +297,7 @@ impl App {
             match s.battery {
                 Some(Battery::Discharging(p)) if p <= LOW_BATTERY => {
                     if self.low_battery.insert(s.serial.clone()) {
-                        warn.push(p);
+                        warn.push((s.product.clone(), p));
                     }
                 }
                 Some(Battery::Charging(_) | Battery::Full) => {
@@ -306,8 +306,8 @@ impl App {
                 _ => {}
             }
         }
-        for p in warn {
-            self.notify("Batteria scarica", &format!("DualSense · {p}%"));
+        for (name, p) in warn {
+            self.notify("Batteria scarica", &format!("{name} · {p}%"));
         }
         self.publish_status();
         let mut nid = self.tray_data();
@@ -392,12 +392,12 @@ impl App {
             let default_virtual = Settings::load().virtual_pad;
             match Engine::virtual_unavailable() {
                 Some(why) if !default_virtual => {
-                    let text = format!("DualSense virtuale: {why}");
+                    let text = format!("Controller virtuale: {why}");
                     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&text).as_ptr());
                 }
                 _ => {
                     let check = if default_virtual { MF_CHECKED } else { 0 };
-                    let text = wide("DualSense virtuale");
+                    let text = wide("Controller virtuale");
                     AppendMenuW(menu, MF_STRING | check, CMD_VIRTUAL, text.as_ptr());
                 }
             }
@@ -463,11 +463,7 @@ fn describe(s: &DeviceStatus) -> String {
         Some(b) => b.percent().map_or("batteria ?".into(), |p| format!("{p}%")),
         None => "batteria ?".into(),
     };
-    let name = if s.product.contains("Edge") {
-        "DualSense Edge"
-    } else {
-        "DualSense"
-    };
+    let name = &s.product;
     let mode = if s.virtual_pad { " · virtuale" } else { "" };
     format!("{name} · {link} · {battery}{mode}")
 }

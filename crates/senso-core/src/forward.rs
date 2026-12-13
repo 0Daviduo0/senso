@@ -2,13 +2,14 @@
 //!
 //! Input: the reader thread converts each physical report to the wired
 //! layout and pushes it to the virtual pad.
-//! Output: what the game writes to the virtual pad (wired `0x02`) is
-//! queued here and written to the physical controller by a thread of its
-//! own, through a second handle, so a slow Bluetooth write never holds up
-//! input. Bluetooth gets the report translated to `0x31` with its CRC.
+//! Output: what the game writes to the virtual pad (wired `0x02` on a
+//! DualSense, `0x05` on a DualShock 4) is queued here and written to the
+//! physical controller by a thread of its own, through a second handle, so
+//! a slow Bluetooth write never holds up input. Bluetooth gets the report
+//! translated (`0x31` or `0x11`) with its CRC.
 //! Identical consecutive reports are dropped: Steam and many games resend
 //! the same state about 100 times a second.
-//! Haptics: with a Bluetooth controller and audio on, the virtual pad gets
+//! Haptics: with a Bluetooth DualSense and audio on, the virtual pad gets
 //! its speaker and the audio goes to [`Haptics`], which shares the output
 //! sequence counter with the writer.
 //! Microphone: the controller's Opus frames, which the reader finds among
@@ -25,7 +26,7 @@ use std::time::Duration;
 use opus_pure::OpusDecoder;
 use senso_hid::{DeviceInfo, HidDevice};
 use senso_proto::output::{MuteLed, Output};
-use senso_proto::{Transport, bridge, feature, input, output};
+use senso_proto::{Model, Transport, bridge, ds4, feature, input, output};
 
 use crate::haptics::Haptics;
 use crate::log::log;
@@ -90,15 +91,24 @@ impl Link {
     pub fn create(device: &HidDevice, audio: bool) -> std::io::Result<Self> {
         let info = &device.info;
         let bluetooth = info.transport == Transport::Bluetooth;
+        let model = info.model;
         let mut features = Features::default();
-        for id in [
-            feature::CALIBRATION_ID,
-            feature::PAIRING_ID,
-            feature::FIRMWARE_ID,
-        ] {
+        let ids = match model {
+            Model::DualSense => [
+                feature::CALIBRATION_ID,
+                feature::PAIRING_ID,
+                feature::FIRMWARE_ID,
+            ],
+            Model::DualShock4 => ds4::features_to_read(bluetooth),
+        };
+        for id in ids {
             let mut usb = [0u8; 64];
+            let converted = |raw: &[u8], usb: &mut [u8; 64]| match model {
+                Model::DualSense => bridge::usb_feature(raw, bluetooth, usb),
+                Model::DualShock4 => ds4::usb_feature(raw, usb),
+            };
             match device.get_feature(id) {
-                Ok(raw) => match bridge::usb_feature(&raw, bluetooth, &mut usb) {
+                Ok(raw) => match converted(&raw, &mut usb) {
                     Some(n) => features.insert(&usb[..n]),
                     None => log!("feature {id:#04x}: unexpected reply"),
                 },
@@ -122,7 +132,7 @@ impl Link {
             let shared = shared.clone();
             Box::new(move |report: &[u8]| shared.push(report))
         };
-        let haptics = if audio && bluetooth {
+        let haptics = if audio && bluetooth && model == Model::DualSense {
             match Haptics::start(info, seq) {
                 Ok(h) => Some(h),
                 Err(e) => {
@@ -137,14 +147,15 @@ impl Link {
             // The pad brings a speaker: keep Windows' default output.
             crate::default_output::guard();
         }
-        let pad = match VirtualPad::create(features, sink, haptics.as_ref().map(Haptics::sink)) {
-            Ok(p) => p,
-            Err(e) => {
-                drop(haptics);
-                stop(&shared, writer);
-                return Err(e);
-            }
-        };
+        let pad =
+            match VirtualPad::create(model, features, sink, haptics.as_ref().map(Haptics::sink)) {
+                Ok(p) => p,
+                Err(e) => {
+                    drop(haptics);
+                    stop(&shared, writer);
+                    return Err(e);
+                }
+            };
         let mic = haptics
             .as_ref()
             .and_then(|_| match OpusDecoder::new(48_000, 1) {
@@ -168,8 +179,8 @@ impl Link {
 }
 
 impl Link {
-    /// Queues a wired output report (`0x02`) of the engine's own, such as
-    /// the profile's light, for the physical controller.
+    /// Queues a wired output report of the engine's own, such as the
+    /// profile's light, for the physical controller.
     pub fn push_output(&self, report: &[u8]) {
         self.shared.push(report);
     }
@@ -246,6 +257,10 @@ fn writer(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
         }
     };
     let bluetooth = info.transport == Transport::Bluetooth;
+    let usb_id = match info.model {
+        Model::DualSense => output::USB_ID,
+        Model::DualShock4 => ds4::USB_OUTPUT_ID,
+    };
     let mut out = vec![0u8; info.output_len.max(output::BT_LEN)];
     let mut bt = [0u8; output::BT_LEN];
     let mut failures = 0u32;
@@ -275,17 +290,23 @@ fn writer(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
             }
         };
         // Windows wants every write padded to the collection's output
-        // length: 547 bytes on Bluetooth, 48 on USB.
+        // length: 547 bytes on Bluetooth, 48 (DualSense) or 32 on USB.
         let len = info.output_len;
         out[..len].fill(0);
         if bluetooth {
-            let s = seq.fetch_add(1, Ordering::Relaxed) & 0x0F;
-            if output::usb_to_bt(&report, s, &mut bt).is_none() {
+            let sent = match info.model {
+                Model::DualSense => {
+                    let s = seq.fetch_add(1, Ordering::Relaxed) & 0x0F;
+                    output::usb_to_bt(&report, s, &mut bt)
+                }
+                Model::DualShock4 => ds4::usb_to_bt(&report, &mut bt),
+            };
+            if sent.is_none() {
                 continue;
             }
             out[..output::BT_LEN].copy_from_slice(&bt);
         } else {
-            if report.first() != Some(&output::USB_ID) {
+            if report.first() != Some(&usb_id) {
                 continue;
             }
             let n = report.len().min(len);

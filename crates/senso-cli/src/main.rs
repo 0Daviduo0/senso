@@ -104,8 +104,15 @@ fn transport_name(t: Transport) -> &'static str {
     }
 }
 
+/// The DualSense controllers present; sensoctl speaks only their protocol.
+fn dualsenses() -> Result<Vec<DeviceInfo>> {
+    let mut devices = senso_hid::enumerate().map_err(|e| e.to_string())?;
+    devices.retain(|d| d.model == senso_proto::Model::DualSense);
+    Ok(devices)
+}
+
 fn list() -> Result<()> {
-    let devices = senso_hid::enumerate().map_err(|e| e.to_string())?;
+    let devices = dualsenses()?;
     if devices.is_empty() {
         println!("No DualSense found.");
     }
@@ -134,7 +141,7 @@ fn list() -> Result<()> {
 }
 
 fn with_device(index: usize, f: impl FnOnce(&mut HidDevice) -> Result<()>) -> Result<()> {
-    let devices = senso_hid::enumerate().map_err(|e| e.to_string())?;
+    let devices = dualsenses()?;
     let info: &DeviceInfo = devices
         .get(index)
         .ok_or_else(|| format!("no DualSense at index {index} ({} found)", devices.len()))?;

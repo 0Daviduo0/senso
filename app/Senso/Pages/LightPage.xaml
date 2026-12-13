@@ -13,7 +13,7 @@
             <controls:ProfilePicker />
             <TextBlock
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                Text="Il motore imposta la luce quando crea il DualSense virtuale o cambia profilo. Un gioco che usa la barra luminosa la cambia a sua volta. In passthrough il motore non scrive mai al controller."
+                Text="Il motore imposta la luce quando crea il controller virtuale o cambia profilo. Un gioco che usa la barra luminosa la cambia a sua volta. In passthrough il motore non scrive mai al controller."
                 TextWrapping="Wrap" />
 
             <Border

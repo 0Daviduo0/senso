@@ -36,11 +36,11 @@ public sealed partial class DevicePage : Page
         {
             ProfileText.Text = $"Profilo attivo: {s.Profile ?? ProfileStore.Default}";
             ModeText.Text = s.Virtual
-                ? "I giochi vedono un DualSense cablato virtuale, con zone morte e curve."
+                ? "I giochi vedono un controller cablato virtuale dello stesso modello, con zone morte e curve."
                 : "I giochi usano il controller vero, senza elaborazione.";
             if (s.VirtualUnavailable is { } why && !s.Virtual)
             {
-                ModeText.Text += $" DualSense virtuale non disponibile: {why}.";
+                ModeText.Text += $" Controller virtuale non disponibile: {why}.";
             }
             // The switch sets the default mode; a game profile may override it.
             VirtualSwitch.IsOn = s.DefaultVirtual;
@@ -56,7 +56,7 @@ public sealed partial class DevicePage : Page
 
     private static Border Card(DeviceStatus d)
     {
-        var name = d.Product.Contains("Edge") ? "DualSense Edge" : "DualSense";
+        var name = d.Product;
         var link = d.Transport == "bluetooth" ? "Bluetooth" : "USB";
         var battery = d.Battery switch
         {

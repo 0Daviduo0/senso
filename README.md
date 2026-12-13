@@ -1,8 +1,8 @@
 # Senso
 
-Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetooth.
+Gestore nativo per Windows dei controller **DualSense** (PS5) e **DualShock 4** (PS4), via USB e Bluetooth.
 
-> Stato: **fase 6** completata (vibrazione HD, altoparlante e microfono via Bluetooth). Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. Sul pad virtuale applica zone morte, curve e corsa dei trigger, configurabili a caldo. I profili per gioco cambiano modalità e impostazioni da soli quando parte il gioco, e l'app WinUI 3 mostra tutto con un'anteprima dal vivo. Con un controller Bluetooth vibrazione HD, altoparlante e microfono funzionano come su USB. In passthrough non scrive mai al controller. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
+> Stato: **fase 7** completata (supporto DualShock 4). Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **controller virtuale** presenta ai giochi un controller cablato dello stesso modello, DualSense o DualShock 4, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. Sul pad virtuale applica zone morte, curve e corsa dei trigger, configurabili a caldo. I profili per gioco cambiano modalità e impostazioni da soli quando parte il gioco, e l'app WinUI 3 mostra tutto con un'anteprima dal vivo. Con un DualSense Bluetooth vibrazione HD, altoparlante e microfono funzionano come su USB. Senso tiene l'uscita audio predefinita di Windows su quella scelta dall'utente. In passthrough non scrive mai al controller. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
 
 ## Obiettivi
 
@@ -10,16 +10,16 @@ Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetoo
 - Trigger adattivi, barra luminosa, LED e vibrazione restano gestiti dal gioco, come con il controller collegato direttamente.
 - USB e Bluetooth.
 - Leggero e con l'aspetto di Windows 11.
-- Nessuna emulazione Xbox o DS4, per ora.
+- Nessuna emulazione Xbox, per ora. Un DualShock 4 resta un DualShock 4, un DualSense resta un DualSense.
 
 ## Come funziona
 
-I giochi con supporto nativo leggono il DualSense direttamente via HID. Per applicare una zona morta, Senso presenta ai giochi un DualSense cablato virtuale:
+I giochi con supporto nativo leggono il controller direttamente via HID. Per applicare una zona morta, Senso presenta ai giochi un controller cablato virtuale:
 
 - un server USB/IP locale montato da [usbip-win2](https://github.com/vadimgrn/usbip-win2);
 - il controller fisico nascosto con [HidHide](https://github.com/nefarius/HidHide).
 
-Gli output report del gioco (trigger, luce, motori) vengono inoltrati al controller fisico. Se il controller è in Bluetooth, vengono prima tradotti nel formato BT, con il CRC.
+Gli output report del gioco (trigger, luce, motori; sul DualShock 4 luce e motori) vengono inoltrati al controller fisico. Se il controller è in Bluetooth, vengono prima tradotti nel formato BT, con il CRC.
 
 Per i giochi con anti-cheat kernel c'è la modalità **passthrough**: nessun dispositivo virtuale, e il gioco usa il controller vero.
 
@@ -27,7 +27,7 @@ Per i giochi con anti-cheat kernel c'è la modalità **passthrough**: nessun dis
 
 | Percorso | Cosa contiene |
 |---|---|
-| `crates/senso-proto` | Protocollo DualSense: report, CRC, effetti dei trigger. Niente I/O |
+| `crates/senso-proto` | Protocollo DualSense e DualShock 4: report, CRC, effetti dei trigger. Niente I/O |
 | `crates/senso-hid` | Accesso HID Win32: enumerazione, lettura, scrittura, feature report |
 | `crates/senso-shape` | Zone morte, curve, inversione assi e corsa dei trigger, con la loro configurazione |
 | `crates/senso-core` | Motore in tray: rilevamento dei controller, lettura ad alta priorità, pad virtuale USB/IP, HidHide, inoltro degli output, profili, overlay, pipe per l'app |

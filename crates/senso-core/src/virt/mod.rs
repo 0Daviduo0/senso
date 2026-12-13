@@ -1,4 +1,5 @@
-//! Virtual wired DualSense, served over USB/IP to the usbip-win2 driver.
+//! Virtual wired DualSense or DualShock 4, served over USB/IP to the
+//! usbip-win2 driver.
 //!
 //! The engine is the USB device: it listens on a loopback port, asks the
 //! driver to attach it, and answers every URB itself. Windows loads its
@@ -35,6 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use senso_proto::Model;
 use senso_proto::input::USB_LEN as INPUT_LEN;
 
 use self::descriptors as d;
@@ -48,7 +50,8 @@ const BUSID: &str = "1-1";
 /// How long a detached pad waits for the driver to close the connection.
 const DETACH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Called with each output report the game writes (`0x02`, wired layout).
+/// Called with each output report the game writes, in the wired layout:
+/// `0x02` for a DualSense, `0x05` for a DualShock 4.
 pub type OutputSink = Box<dyn Fn(&[u8]) + Send + Sync>;
 
 /// What happens on the virtual speaker.
@@ -183,8 +186,10 @@ static NEXT_DEVNUM: AtomicU32 = AtomicU32::new(1);
 impl VirtualPad {
     /// Starts serving and asks the driver to attach. Returns at once; the
     /// device appears in Windows a moment later. With `on_audio` the pad
-    /// is the full composite controller, speaker and microphone included.
+    /// is the full composite controller, speaker and microphone included;
+    /// a DualShock 4 is always HID only.
     pub fn create(
+        model: Model,
         features: Features,
         on_output: OutputSink,
         on_audio: Option<AudioSink>,
@@ -192,18 +197,22 @@ impl VirtualPad {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
         let devnum = NEXT_DEVNUM.fetch_add(1, Ordering::Relaxed);
-        let layout = if on_audio.is_some() {
-            &d::AUDIO
-        } else {
-            &d::HID_ONLY
+        let layout = match model {
+            Model::DualShock4 => &d::DS4,
+            Model::DualSense if on_audio.is_some() => &d::AUDIO,
+            Model::DualSense => &d::HID_ONLY,
         };
+        let on_audio = on_audio.filter(|_| layout.audio);
         let shared = Arc::new(Shared {
             serial: format!("{SERIAL_PREFIX}{}{devnum}", layout.serial_tag),
             devnum,
             layout,
             epoch: Instant::now(),
             state: Mutex::new(State {
-                input: senso_proto::bridge::idle_input(),
+                input: match model {
+                    Model::DualSense => senso_proto::bridge::idle_input(),
+                    Model::DualShock4 => senso_proto::ds4::idle_input(),
+                },
                 fresh: true,
                 idle: 0,
                 conn: None,
@@ -377,7 +386,7 @@ fn record(s: &Shared) -> wire::DeviceRecord<'static> {
         devnum: s.devnum,
         speed: d::SPEED_HIGH,
         vendor: d::VID,
-        product: d::PID,
+        product: s.layout.product,
         bcd_device: d::BCD_DEVICE,
         num_interfaces: s.layout.num_interfaces,
     }
@@ -720,11 +729,11 @@ fn unit_request(s: &Shared, unit: u8, request: u8, value: u16, data: &[u8]) -> O
 
 fn descriptor(s: &Shared, kind: u8, index: u8, to_hid: bool) -> Option<Vec<u8>> {
     match kind {
-        1 => Some(d::DEVICE.to_vec()),
+        1 => Some(s.layout.device.to_vec()),
         2 => Some(s.layout.configuration.to_vec()),
-        3 => d::string(index, &s.serial),
-        0x21 if to_hid => Some(d::HID.to_vec()),
-        0x22 if to_hid => Some(d::HID_REPORT_DESCRIPTOR.to_vec()),
+        3 => d::string(s.layout, index, &s.serial),
+        0x21 if to_hid => Some(s.layout.hid.to_vec()),
+        0x22 if to_hid => Some(s.layout.report_descriptor.to_vec()),
         _ => None,
     }
 }

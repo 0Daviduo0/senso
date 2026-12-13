@@ -51,7 +51,7 @@
                         x:Name="VirtualSwitch"
                         Grid.Column="2"
                         OffContent="Passthrough"
-                        OnContent="DualSense virtuale"
+                        OnContent="Controller virtuale"
                         Toggled="OnVirtualToggled" />
                 </Grid>
             </Border>
@@ -64,7 +64,7 @@
             <TextBlock
                 x:Name="NoDevices"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                Text="Nessun controller collegato. Collega un DualSense via USB o Bluetooth." />
+                Text="Nessun controller collegato. Collega un DualSense o un DualShock 4 via USB o Bluetooth." />
         </StackPanel>
     </ScrollViewer>
 </Page>

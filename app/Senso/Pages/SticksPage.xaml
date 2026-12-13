@@ -13,7 +13,7 @@
             <controls:ProfilePicker />
             <TextBlock
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                Text="Valgono con il DualSense virtuale. Le modifiche arrivano al motore entro un secondo, anche a gioco aperto."
+                Text="Valgono con il controller virtuale. Le modifiche arrivano al motore entro un secondo, anche a gioco aperto."
                 TextWrapping="Wrap" />
             <controls:StickEditor Side="left" Title="Levetta sinistra" />
             <controls:StickEditor Side="right" Title="Levetta destra" />

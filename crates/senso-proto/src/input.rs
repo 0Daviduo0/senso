@@ -43,6 +43,43 @@ pub mod body {
     pub const STATUS: usize = 52;
 }
 
+/// Where a wired input report keeps its sticks and analog triggers, and
+/// which byte holds the digital L2 (bit 2) and R2 (bit 3). Offsets count
+/// from the report id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Axes {
+    /// Left stick X; Y follows.
+    pub lx: usize,
+    /// Right stick X; Y follows.
+    pub rx: usize,
+    pub l2: usize,
+    pub r2: usize,
+    pub l2_r2_buttons: usize,
+}
+
+impl Axes {
+    /// `[lx, ly, rx, ry, l2, r2]` of a wired report.
+    pub fn read(&self, report: &[u8; USB_LEN]) -> [u8; 6] {
+        [
+            report[self.lx],
+            report[self.lx + 1],
+            report[self.rx],
+            report[self.rx + 1],
+            report[self.l2],
+            report[self.r2],
+        ]
+    }
+}
+
+/// Sticks and triggers of the DualSense's wired input report.
+pub const AXES: Axes = Axes {
+    lx: USB_BODY + body::LX,
+    rx: USB_BODY + body::RX,
+    l2: USB_BODY + body::L2,
+    r2: USB_BODY + body::R2,
+    l2_r2_buttons: USB_BODY + body::BUTTONS + 1,
+};
+
 /// Button bits, as `buttons[0] | buttons[1] << 8 | buttons[2] << 16`.
 /// The low nibble of byte 0 is the d-pad hat, see [`Hat`].
 pub mod button {

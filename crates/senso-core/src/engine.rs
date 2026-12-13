@@ -4,8 +4,8 @@
 //! reads: it never writes output reports, so the game that also has the
 //! controller open stays in full control of triggers, lights and motors.
 //!
-//! In virtual mode each controller gets a virtual wired DualSense (see
-//! `virt`), the physical one is hidden from games with HidHide, input is
+//! In virtual mode each controller gets a virtual wired controller of its
+//! own model, DualSense or DualShock 4 (see `virt`), the physical one is hidden from games with HidHide, input is
 //! forwarded to the virtual pad, after the deadzones and curves of
 //! `shaping`, and the game's output comes back to the physical controller
 //! (see `forward`).
@@ -17,9 +17,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use senso_hid::{DeviceInfo, HidDevice};
-use senso_proto::Transport;
 use senso_proto::feature;
 use senso_proto::input::{Battery, Format, InputState, ParseError};
+use senso_proto::{Model, Transport, bridge, ds4};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
@@ -38,6 +38,7 @@ use crate::win::{Notifier, wide};
 #[derive(Debug, Clone)]
 pub struct DeviceStatus {
     pub serial: String,
+    /// Display name: "DualSense", "DualSense Edge" or "DualShock 4".
     pub product: String,
     pub transport: Transport,
     pub connected: bool,
@@ -80,14 +81,6 @@ impl LiveValues {
         self.raw.store(pack(raw), Ordering::Relaxed);
         self.shaped.store(pack(shaped), Ordering::Relaxed);
     }
-}
-
-/// Sticks and triggers of a wired input report.
-fn axes(usb: &[u8; senso_proto::input::USB_LEN]) -> [u8; 6] {
-    let mut v = [0u8; 6];
-    let b = senso_proto::input::USB_BODY;
-    v.copy_from_slice(&usb[b..b + 6]);
-    v
 }
 
 struct Slot {
@@ -236,11 +229,7 @@ impl Engine {
             if self.virtual_mode() {
                 self.hide(&info.path);
             }
-            let name = if info.product.contains("Edge") {
-                "DualSense Edge"
-            } else {
-                "DualSense"
-            };
+            let name = display_name(&info);
             let link = match info.transport {
                 Transport::Usb => "USB",
                 Transport::Bluetooth => "Bluetooth",
@@ -256,7 +245,7 @@ impl Engine {
     fn spawn(&self, info: DeviceInfo) -> Slot {
         let status = Arc::new(Mutex::new(DeviceStatus {
             serial: info.serial.clone(),
-            product: info.product.clone(),
+            product: display_name(&info).to_string(),
             transport: info.transport,
             connected: true,
             battery: None,
@@ -320,6 +309,15 @@ impl Engine {
     }
 }
 
+/// The controller's name as the user knows it.
+fn display_name(info: &DeviceInfo) -> &'static str {
+    match info.model {
+        Model::DualShock4 => "DualShock 4",
+        Model::DualSense if info.product.contains("Edge") => "DualSense Edge",
+        Model::DualSense => "DualSense",
+    }
+}
+
 fn lock(m: &Mutex<DeviceStatus>) -> std::sync::MutexGuard<'_, DeviceStatus> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -378,6 +376,10 @@ fn reader(info: DeviceInfo, ctx: &Reader) {
         }
     };
     let bluetooth = info.transport == Transport::Bluetooth;
+    let model = info.model;
+    let axes = model.axes();
+    // Reading calibration over Bluetooth switches both models to full
+    // reports; 0x05 is its Bluetooth id on both.
     let request_full = |d: &HidDevice| {
         if let Err(e) = d.get_feature(feature::CALIBRATION_ID) {
             log!("feature 0x05 failed: {e}");
@@ -458,43 +460,58 @@ fn reader(info: DeviceInfo, ctx: &Reader) {
         if let Some((l, _)) = &link {
             let light = published.1.light;
             if light.is_set() && light_sent != Some(light) {
-                l.push_output(&light.report());
+                if let Some(r) = light.report_for(model) {
+                    l.push_output(&r);
+                }
                 light_sent = Some(light);
             }
         }
-        if bluetooth && let Some(opus) = senso_proto::input::mic_frame(&buf[..n]) {
+        if model == Model::DualSense
+            && bluetooth
+            && let Some(opus) = senso_proto::input::mic_frame(&buf[..n])
+        {
             if let Some((l, _)) = &link {
                 l.push_mic(opus);
             }
             continue;
         }
-        if senso_proto::bridge::usb_input(&buf[..n], bluetooth, &mut usb).is_ok() {
-            let raw = axes(&usb);
-            published.1.shaper.apply(&mut usb);
-            live.set(raw, axes(&usb));
-            if let Some((l, _)) = &link {
-                l.pad.push_input(&usb);
-                l.on_input(&usb);
+        let read = match model {
+            Model::DualSense => {
+                let converted = bridge::usb_input(&buf[..n], bluetooth, &mut usb).is_ok();
+                match InputState::parse(&buf[..n], bluetooth) {
+                    Ok(s) if s.format == Format::Full && converted => Ok(s.battery),
+                    Ok(_) => Err(ParseError::UnknownReport(buf[0])),
+                    Err(e) => Err(e),
+                }
             }
-        }
-
-        match InputState::parse(&buf[..n], bluetooth) {
-            Ok(state) if state.format == Format::Full => {
-                if Some(state.battery) != last_battery {
-                    log!("controller {}: battery {:?}", info.serial, state.battery);
-                    last_battery = Some(state.battery);
-                    lock(status).battery = Some(state.battery);
+            Model::DualShock4 => {
+                ds4::usb_input(&buf[..n], bluetooth, &mut usb).map(|()| ds4::battery(&usb))
+            }
+        };
+        match read {
+            Ok(battery) => {
+                let raw = axes.read(&usb);
+                published.1.shaper.apply_at(&mut usb, &axes);
+                live.set(raw, axes.read(&usb));
+                if let Some((l, _)) = &link {
+                    l.pad.push_input(&usb);
+                    l.on_input(&usb);
+                }
+                if Some(battery) != last_battery {
+                    log!("controller {}: battery {battery:?}", info.serial);
+                    last_battery = Some(battery);
+                    lock(status).battery = Some(battery);
                     notify.status_changed();
                 }
             }
-            Ok(_) => {
-                // Reduced Bluetooth report: ask again for full reports.
-                if bluetooth && last_request.elapsed() > SILENCE {
+            Err(ParseError::BadCrc) => crc_errors += 1,
+            // Reduced Bluetooth report: ask again for full reports.
+            Err(ParseError::UnknownReport(_)) if bluetooth => {
+                if last_request.elapsed() > SILENCE {
                     request_full(&device);
                     last_request = Instant::now();
                 }
             }
-            Err(ParseError::BadCrc) => crc_errors += 1,
             Err(e) => log!("unexpected report: {e:?}"),
         }
 

@@ -1,4 +1,4 @@
-//! Win32 HID access for the DualSense.
+//! Win32 HID access for the DualSense and the DualShock 4.
 //!
 //! Finds DualSense collections through the HID device interface class,
 //! opens them for shared overlapped I/O and exposes blocking reads with a
@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
 
-use senso_proto::Transport;
+use senso_proto::{Model, Transport};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
     CM_Get_Device_Interface_ListW, CR_BUFFER_SMALL, CR_SUCCESS,
@@ -36,13 +36,14 @@ pub use windows_sys::core::GUID;
 /// Bluetooth classic HID service class id, present in Bluetooth HID paths.
 const BT_HID_SERVICE: &str = "{00001124-0000-1000-8000-00805f9b34fb}";
 
-/// Static description of one DualSense HID collection.
+/// Static description of one controller HID collection.
 #[derive(Debug, Clone)]
 pub struct DeviceInfo {
     /// Device interface path, as passed to `CreateFileW`.
     pub path: String,
     pub vendor_id: u16,
     pub product_id: u16,
+    pub model: Model,
     pub transport: Transport,
     /// Input report length including the report id byte.
     pub input_len: usize,
@@ -52,7 +53,7 @@ pub struct DeviceInfo {
     pub serial: String,
 }
 
-/// Lists the DualSense controllers currently present.
+/// Lists the DualSense and DualShock 4 controllers currently present.
 pub fn enumerate() -> io::Result<Vec<DeviceInfo>> {
     let mut found = Vec::new();
     for path in hid_interface_paths()? {
@@ -63,9 +64,9 @@ pub fn enumerate() -> io::Result<Vec<DeviceInfo>> {
         let Some(attrs) = attributes(&handle) else {
             continue;
         };
-        if !senso_proto::is_dualsense(attrs.VendorID, attrs.ProductID) {
+        let Some(model) = Model::of(attrs.VendorID, attrs.ProductID) else {
             continue;
-        }
+        };
         let Some(caps) = caps(&handle) else {
             continue;
         };
@@ -83,6 +84,7 @@ pub fn enumerate() -> io::Result<Vec<DeviceInfo>> {
         found.push(DeviceInfo {
             vendor_id: attrs.VendorID,
             product_id: attrs.ProductID,
+            model,
             transport,
             input_len: caps.InputReportByteLength as usize,
             output_len: caps.OutputReportByteLength as usize,

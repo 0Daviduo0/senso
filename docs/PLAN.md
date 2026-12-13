@@ -4,7 +4,7 @@ Nome provvisorio. Obiettivo: un solo programma, leggero e con l'aspetto di Windo
 
 - zone morte e curve delle levette e dei trigger;
 - trigger adattivi, barra luminosa, LED giocatore e vibrazione gestiti dal gioco, come se il controller fosse collegato direttamente;
-- nessuna emulazione Xbox o DS4, almeno per ora.
+- nessuna emulazione Xbox o DS4, almeno per ora (dalla fase 7 un DualShock 4 vero è supportato come tale).
 
 Il lavoro procede per fasi. Alla fine di ognuna si fa commit e push, poi ci si ferma per la revisione.
 
@@ -176,6 +176,15 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
 - **Tasto mute.** Una pressione muta o riattiva il microfono, come su console. Il LED si accende se il microfono è mutato dal tasto o da Windows.
 - Verificato via Bluetooth: voce registrata dal microfono del pad virtuale e riascoltata chiara; LED del mute che si accende e si spegne col tasto.
 - **Non fatto:** l'uscita cuffie, che oggi va sempre al blocco altoparlante (nessuna cuffia per provarla); il report doppio `0x39` non serve.
+
+### Fase 7 — DualShock 4 ✅
+- **Stessa architettura.** Un DualShock 4 (CUH-ZCT1 `05C4`, CUH-ZCT2 `09CC`, adattatore USB `0BA0`) riceve un DualShock 4 cablato virtuale, solo HID: `054C:05C4`, descrittore HID da 467 byte (quello pubblicato in ViGEmBus), endpoint come il DualSense, seriale `SENSOVDn`. Zone morte, curve, corsa dei trigger, profili e luce del profilo valgono come per il DualSense.
+- **Input.** USB `0x01` passa com'è. Bluetooth parte col report ridotto `0x01` e passa a `0x11` (78 byte, CRC seme `0xA1`) dopo la lettura della feature `0x05`; il corpo è quello USB spostato di due byte. Lo shaping riceve gli offset del modello (`Model::axes`): sul DS4 i trigger sono ai byte 8-9 e i tasti L2/R2 al byte 6.
+- **Output.** Il gioco scrive `0x05` (32 byte); via Bluetooth diventa `0x11` con controllo `0xC0`, gli stessi campi due byte più avanti e CRC seme `0xA2`.
+- **Feature.** Calibrazione `0x02` (via BT si legge `0x05`, con i range del giroscopio in ordine diverso: tre "più" e poi tre "meno" invece delle coppie), pairing `0x12` (via BT `0x09`, stessi campi; l'indirizzo riceve il bit "locale") e firmware `0xA3`.
+- **Batteria.** Nibble basso del byte 30: 0-10, e 11 = carica completa col cavo.
+- Verificato via Bluetooth con un CUH-ZCT2: pad virtuale riconosciuto da Windows come controller di gioco, feature e input corretti, vibrazione e barra luminosa dal pad virtuale al controller, giochi funzionanti, livello batteria corretto.
+- **Non fatto:** l'audio del DualShock 4 (jack cuffie; via Bluetooth richiede SBC), da fare più avanti. `sensoctl` resta solo per il DualSense.
 
 ## 6. Rischi noti
 
