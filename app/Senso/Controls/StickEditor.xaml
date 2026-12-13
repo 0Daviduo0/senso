@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Senso.Controls.StickEditor"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border
+        Padding="20"
+        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+        BorderThickness="1"
+        CornerRadius="8">
+        <Grid ColumnSpacing="32">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="440" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Spacing="12">
+                <Grid>
+                    <TextBlock x:Name="TitleText" Style="{StaticResource SubtitleTextBlockStyle}" />
+                    <HyperlinkButton
+                        x:Name="InheritButton"
+                        HorizontalAlignment="Right"
+                        Click="OnInherit"
+                        Content="Usa il Predefinito" />
+                </Grid>
+
+                <ComboBox
+                    x:Name="DeadzoneBox"
+                    HorizontalAlignment="Stretch"
+                    Header="Zona morta"
+                    SelectionChanged="OnDeadzoneChanged">
+                    <ComboBoxItem Content="Nessuna" Tag="off" />
+                    <ComboBoxItem Content="Radiale" Tag="radial" />
+                    <ComboBoxItem Content="Assiale" Tag="axial" />
+                    <ComboBoxItem Content="Radiale scalata (consigliata)" Tag="scaled" />
+                </ComboBox>
+                <Slider
+                    x:Name="InnerSlider"
+                    Header="Raggio della zona morta"
+                    Maximum="90"
+                    StepFrequency="1"
+                    ValueChanged="OnSliderChanged" />
+                <Slider
+                    x:Name="OuterSlider"
+                    Header="Zona morta esterna (vale già come leva a fondo)"
+                    Maximum="50"
+                    StepFrequency="1"
+                    ValueChanged="OnSliderChanged" />
+                <Slider
+                    x:Name="AntiSlider"
+                    Header="Anti-deadzone (supera la zona morta del gioco)"
+                    Maximum="90"
+                    StepFrequency="1"
+                    ValueChanged="OnSliderChanged" />
+
+                <ComboBox
+                    x:Name="CurveBox"
+                    HorizontalAlignment="Stretch"
+                    Header="Curva di risposta"
+                    SelectionChanged="OnCurveChanged">
+                    <ComboBoxItem Content="Lineare" Tag="linear" />
+                    <ComboBoxItem Content="Esponenziale" Tag="exp" />
+                    <ComboBoxItem Content="Punti personalizzati" Tag="points" />
+                </ComboBox>
+                <Slider
+                    x:Name="ExpSlider"
+                    Header="Esponente (sopra 1: più precisione vicino al centro)"
+                    Maximum="5"
+                    Minimum="0.2"
+                    StepFrequency="0.1"
+                    ValueChanged="OnSliderChanged"
+                    Visibility="Collapsed" />
+                <TextBox
+                    x:Name="PointsBox"
+                    Header="Punti x:y, in percentuale (es. 25:10 50:35 75:65)"
+                    KeyDown="OnPointsKeyDown"
+                    LostFocus="OnPointsLostFocus"
+                    Visibility="Collapsed" />
+                <TextBlock
+                    x:Name="PointsError"
+                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Visibility="Collapsed" />
+
+                <StackPanel Orientation="Horizontal" Spacing="24">
+                    <ToggleSwitch
+                        x:Name="InvertX"
+                        Header="Inverti asse X"
+                        Toggled="OnInvertToggled" />
+                    <ToggleSwitch
+                        x:Name="InvertY"
+                        Header="Inverti asse Y"
+                        Toggled="OnInvertToggled" />
+                </StackPanel>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Spacing="12">
+                <Canvas x:Name="Preview" Width="220" Height="220">
+                    <Ellipse
+                        Width="220"
+                        Height="220"
+                        Fill="{ThemeResource ControlFillColorSecondaryBrush}"
+                        Stroke="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        StrokeThickness="1" />
+                    <Ellipse
+                        x:Name="OuterRing"
+                        Stroke="{ThemeResource TextFillColorTertiaryBrush}"
+                        StrokeDashArray="3,3"
+                        StrokeThickness="1" />
+                    <Ellipse
+                        x:Name="InnerDisc"
+                        Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                        Opacity="0.25" />
+                    <Line
+                        Stroke="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        X1="110"
+                        X2="110"
+                        Y1="0"
+                        Y2="220" />
+                    <Line
+                        Stroke="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        X1="0"
+                        X2="220"
+                        Y1="110"
+                        Y2="110" />
+                    <Ellipse
+                        x:Name="RawDot"
+                        Width="12"
+                        Height="12"
+                        Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                    <Ellipse
+                        x:Name="ShapedDot"
+                        Width="14"
+                        Height="14"
+                        Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                        Stroke="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                        StrokeThickness="2" />
+                </Canvas>
+                <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="16">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Ellipse Width="10" Height="10" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                        <TextBlock x:Name="RawText" Style="{StaticResource CaptionTextBlockStyle}" Text="Grezzo" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Ellipse Width="10" Height="10" Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                        <TextBlock x:Name="ShapedText" Style="{StaticResource CaptionTextBlockStyle}" Text="Al gioco" />
+                    </StackPanel>
+                </StackPanel>
+                <TextBlock
+                    x:Name="PreviewHint"
+                    MaxWidth="220"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

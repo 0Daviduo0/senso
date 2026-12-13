@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Senso.Pages.TriggersPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Senso.Controls">
+    <ScrollViewer>
+        <StackPanel
+            MaxWidth="1000"
+            Padding="36,24,36,36"
+            Spacing="16">
+            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Trigger" />
+            <controls:ProfilePicker />
+            <TextBlock
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Valgono con il DualSense virtuale. Le modifiche arrivano al motore entro un secondo, anche a gioco aperto."
+                TextWrapping="Wrap" />
+            <controls:TriggerEditor Side="l2" Title="L2" />
+            <controls:TriggerEditor Side="r2" Title="R2" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

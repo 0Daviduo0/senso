@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Senso.Controls.ProfilePicker"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel Orientation="Horizontal" Spacing="12">
+        <ComboBox
+            x:Name="Box"
+            MinWidth="220"
+            Header="Profilo da modificare"
+            SelectionChanged="OnSelectionChanged" />
+        <TextBlock
+            x:Name="Hint"
+            MaxWidth="420"
+            Margin="0,0,0,6"
+            VerticalAlignment="Bottom"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Style="{StaticResource CaptionTextBlockStyle}"
+            TextWrapping="Wrap" />
+    </StackPanel>
+</UserControl>

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Senso.Pages.LightPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Senso.Controls">
+    <ScrollViewer>
+        <StackPanel
+            MaxWidth="1000"
+            Padding="36,24,36,36"
+            Spacing="16">
+            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Luce" />
+            <controls:ProfilePicker />
+            <TextBlock
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Il motore imposta la luce quando crea il DualSense virtuale o cambia profilo. Un gioco che usa la barra luminosa la cambia a sua volta. In passthrough il motore non scrive mai al controller."
+                TextWrapping="Wrap" />
+
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="12">
+                    <ToggleSwitch
+                        x:Name="ColorSwitch"
+                        Header="Colore della barra luminosa"
+                        OffContent="Lascia al gioco"
+                        OnContent="Imposta"
+                        Toggled="OnColorToggled" />
+                    <ColorPicker
+                        x:Name="Picker"
+                        HorizontalAlignment="Left"
+                        ColorChanged="OnColorChanged"
+                        IsAlphaEnabled="False"
+                        IsColorChannelTextInputVisible="False"
+                        IsColorSliderVisible="True"
+                        IsHexInputVisible="True"
+                        IsMoreButtonVisible="False" />
+                </StackPanel>
+            </Border>
+
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <ComboBox
+                    x:Name="PlayerBox"
+                    MinWidth="220"
+                    Header="LED giocatore"
+                    SelectionChanged="OnPlayerChanged">
+                    <ComboBoxItem Content="Lascia al gioco" Tag="" />
+                    <ComboBoxItem Content="Spenti" Tag="off" />
+                    <ComboBoxItem Content="Giocatore 1" Tag="1" />
+                    <ComboBoxItem Content="Giocatore 2" Tag="2" />
+                    <ComboBoxItem Content="Giocatore 3" Tag="3" />
+                    <ComboBoxItem Content="Giocatore 4" Tag="4" />
+                    <ComboBoxItem Content="Tutti" Tag="5" />
+                </ComboBox>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

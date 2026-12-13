@@ -11,7 +11,7 @@
 //! (see `forward`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use windows_sys::Win32::System::Threading::{
 use crate::forward::Link;
 use crate::hidhide::{self, Hider};
 use crate::log::log;
+use crate::profiles::Active;
 use crate::shaping::ShapeStore;
 use crate::virt::{self, SERIAL_PREFIX};
 use crate::win::{Notifier, wide};
@@ -35,6 +36,7 @@ use crate::win::{Notifier, wide};
 /// What the UI needs to know about one controller.
 #[derive(Debug, Clone)]
 pub struct DeviceStatus {
+    pub serial: String,
     pub product: String,
     pub transport: Transport,
     pub connected: bool,
@@ -45,8 +47,51 @@ pub struct DeviceStatus {
     pub virtual_pad: bool,
 }
 
+/// Latest stick and trigger values of one controller, for the app's live
+/// preview: `[lx, ly, rx, ry, l2, r2]` packed little-endian.
+#[derive(Default)]
+pub struct LiveValues {
+    raw: AtomicU64,
+    shaped: AtomicU64,
+}
+
+fn pack(v: [u8; 6]) -> u64 {
+    let mut b = [0u8; 8];
+    b[..6].copy_from_slice(&v);
+    u64::from_le_bytes(b)
+}
+
+fn unpack(v: u64) -> [u8; 6] {
+    let b = v.to_le_bytes();
+    [b[0], b[1], b[2], b[3], b[4], b[5]]
+}
+
+impl LiveValues {
+    /// (raw, shaped).
+    pub fn get(&self) -> ([u8; 6], [u8; 6]) {
+        (
+            unpack(self.raw.load(Ordering::Relaxed)),
+            unpack(self.shaped.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn set(&self, raw: [u8; 6], shaped: [u8; 6]) {
+        self.raw.store(pack(raw), Ordering::Relaxed);
+        self.shaped.store(pack(shaped), Ordering::Relaxed);
+    }
+}
+
+/// Sticks and triggers of a wired input report.
+fn axes(usb: &[u8; senso_proto::input::USB_LEN]) -> [u8; 6] {
+    let mut v = [0u8; 6];
+    let b = senso_proto::input::USB_BODY;
+    v.copy_from_slice(&usb[b..b + 6]);
+    v
+}
+
 struct Slot {
     status: Arc<Mutex<DeviceStatus>>,
+    live: Arc<LiveValues>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
     started: Instant,
@@ -58,8 +103,10 @@ pub struct Engine {
     /// Virtual mode, read by every reader thread.
     virtual_mode: Arc<AtomicBool>,
     hider: Hider,
-    /// Deadzones and curves applied to the virtual controller's input.
+    /// Deadzones, curves and light of the active profile.
     shaping: Arc<ShapeStore>,
+    /// Messages for the overlay, such as a controller connecting.
+    events: Vec<(String, String)>,
 }
 
 /// A reader that dies sooner than this is not restarted at once, to avoid
@@ -77,13 +124,28 @@ impl Engine {
             notify,
             virtual_mode: Arc::new(AtomicBool::new(false)),
             hider: Hider::new(),
-            shaping: Arc::new(ShapeStore::load()),
+            shaping: Arc::new(ShapeStore::new()),
+            events: Vec::new(),
         }
     }
 
-    /// Picks up changes to the shaping settings in `core.ini`.
-    pub fn reload_shaping(&self) {
-        self.shaping.reload_if_changed();
+    /// Hands the active profile's shaping and light to the readers.
+    pub fn publish(&self, active: &Active) {
+        self.shaping.publish(&active.config, active.light);
+    }
+
+    /// Overlay messages gathered since the last call.
+    pub fn take_events(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Live values of each connected controller, by serial.
+    pub fn live(&self) -> Vec<(String, Arc<LiveValues>)> {
+        self.slots
+            .values()
+            .filter(|s| lock(&s.status).connected)
+            .map(|s| (lock(&s.status).serial.clone(), s.live.clone()))
+            .collect()
     }
 
     /// Why virtual mode cannot run, or `None` when it can.
@@ -173,6 +235,17 @@ impl Engine {
             if self.virtual_mode() {
                 self.hide(&info.path);
             }
+            let name = if info.product.contains("Edge") {
+                "DualSense Edge"
+            } else {
+                "DualSense"
+            };
+            let link = match info.transport {
+                Transport::Usb => "USB",
+                Transport::Bluetooth => "Bluetooth",
+            };
+            self.events
+                .push((format!("{name} collegato"), link.to_string()));
             let slot = self.spawn(info.clone());
             self.slots.insert(info.path, slot);
         }
@@ -181,6 +254,7 @@ impl Engine {
 
     fn spawn(&self, info: DeviceInfo) -> Slot {
         let status = Arc::new(Mutex::new(DeviceStatus {
+            serial: info.serial.clone(),
             product: info.product.clone(),
             transport: info.transport,
             connected: true,
@@ -189,14 +263,24 @@ impl Engine {
             virtual_pad: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
+        let live = Arc::new(LiveValues::default());
         let thread = {
             let (status, stop, notify) = (status.clone(), stop.clone(), self.notify);
+            let live = live.clone();
             let virtual_mode = self.virtual_mode.clone();
             let shaping = self.shaping.clone();
             std::thread::Builder::new()
                 .name("senso-reader".into())
                 .spawn(move || {
-                    reader(info, &status, &stop, &virtual_mode, &shaping, notify);
+                    let ctx = Reader {
+                        status: &status,
+                        stop: &stop,
+                        virtual_mode: &virtual_mode,
+                        shaping: &shaping,
+                        live: &live,
+                        notify,
+                    };
+                    reader(info, &ctx);
                     lock(&status).connected = false;
                     notify.status_changed();
                 })
@@ -204,6 +288,7 @@ impl Engine {
         };
         Slot {
             status,
+            live,
             stop,
             thread,
             started: Instant::now(),
@@ -265,14 +350,25 @@ const SILENCE: Duration = Duration::from_secs(1);
 /// A virtual pad the driver has not taken within this time is recreated.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn reader(
-    info: DeviceInfo,
-    status: &Mutex<DeviceStatus>,
-    stop: &AtomicBool,
-    virtual_mode: &AtomicBool,
-    shaping: &ShapeStore,
+/// What a reader thread shares with the engine.
+struct Reader<'a> {
+    status: &'a Mutex<DeviceStatus>,
+    stop: &'a AtomicBool,
+    virtual_mode: &'a AtomicBool,
+    shaping: &'a ShapeStore,
+    live: &'a LiveValues,
     notify: Notifier,
-) {
+}
+
+fn reader(info: DeviceInfo, ctx: &Reader) {
+    let Reader {
+        status,
+        stop,
+        virtual_mode,
+        shaping,
+        live,
+        notify,
+    } = *ctx;
     let mut device = match HidDevice::open(&info) {
         Ok(d) => d,
         Err(e) => {
@@ -306,7 +402,9 @@ fn reader(
     let mut link: Option<(Link, Instant)> = None;
     let mut next_attempt = Instant::now();
     let mut usb = [0u8; senso_proto::input::USB_LEN];
-    let mut shaper = (0, Arc::new(senso_shape::Shaper::new(&Default::default())));
+    let mut published = ShapeStore::stale();
+    // Light last sent to the current virtual pad.
+    let mut light_sent = None;
 
     while !stop.load(Ordering::Relaxed) {
         if virtual_mode.load(Ordering::Relaxed) {
@@ -322,7 +420,10 @@ fn reader(
             }
             if link.is_none() && Instant::now() >= next_attempt {
                 match Link::create(&device) {
-                    Ok(l) => link = Some((l, Instant::now())),
+                    Ok(l) => {
+                        link = Some((l, Instant::now()));
+                        light_sent = None;
+                    }
                     Err(e) => log!("controller {}: virtual controller failed: {e}", info.serial),
                 }
                 next_attempt = Instant::now() + ATTACH_TIMEOUT;
@@ -352,12 +453,21 @@ fn reader(
         last_report = Instant::now();
         count += 1;
 
-        if let Some((l, _)) = &link
-            && senso_proto::bridge::usb_input(&buf[..n], bluetooth, &mut usb).is_ok()
-        {
-            shaping.refresh(&mut shaper);
-            shaper.1.apply(&mut usb);
-            l.pad.push_input(&usb);
+        shaping.refresh(&mut published);
+        if let Some((l, _)) = &link {
+            let light = published.1.light;
+            if light.is_set() && light_sent != Some(light) {
+                l.push_output(&light.report());
+                light_sent = Some(light);
+            }
+        }
+        if senso_proto::bridge::usb_input(&buf[..n], bluetooth, &mut usb).is_ok() {
+            let raw = axes(&usb);
+            published.1.shaper.apply(&mut usb);
+            live.set(raw, axes(&usb));
+            if let Some((l, _)) = &link {
+                l.pad.push_input(&usb);
+            }
         }
 
         match InputState::parse(&buf[..n], bluetooth) {

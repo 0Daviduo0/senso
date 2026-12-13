@@ -8,17 +8,20 @@
         <MicaBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid>
+    <Grid x:Name="Root">
         <Grid.RowDefinitions>
             <RowDefinition Height="48" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
         <Grid x:Name="AppTitleBar" Padding="16,0,0,0">
-            <TextBlock
-                VerticalAlignment="Center"
-                Style="{StaticResource CaptionTextBlockStyle}"
-                Text="Senso" />
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <FontIcon FontSize="16" Glyph="&#xE7FC;" />
+                <TextBlock
+                    VerticalAlignment="Center"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Text="Senso" />
+            </StackPanel>
         </Grid>
 
         <NavigationView
@@ -26,22 +29,37 @@
             Grid.Row="1"
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="True"
-            PaneDisplayMode="Left">
+            PaneDisplayMode="Left"
+            SelectionChanged="OnNavigate">
             <NavigationView.MenuItems>
-                <NavigationViewItem Content="Dispositivo" IsSelected="True" Tag="device">
+                <NavigationViewItem Content="Dispositivo" Tag="device">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7FC;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem Content="Levette" Tag="sticks">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE81D;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Trigger" Tag="triggers">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE9E9;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Luce" Tag="light">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE781;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Profili" Tag="profiles">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8F1;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
 
-            <StackPanel Padding="32,24" Spacing="8">
-                <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Dispositivo" />
-                <TextBlock
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Il motore non è ancora collegato."
-                    TextWrapping="Wrap" />
-            </StackPanel>
+            <Frame x:Name="ContentFrame" />
         </NavigationView>
     </Grid>
 </Window>

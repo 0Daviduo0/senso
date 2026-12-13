@@ -113,6 +113,14 @@ impl Link {
     }
 }
 
+impl Link {
+    /// Queues a wired output report (`0x02`) of the engine's own, such as
+    /// the profile's light, for the physical controller.
+    pub fn push_output(&self, report: &[u8]) {
+        self.shared.push(report);
+    }
+}
+
 fn stop(shared: &Shared, thread: JoinHandle<()>) {
     shared.stop.store(true, Ordering::Release);
     shared.ready.notify_all();

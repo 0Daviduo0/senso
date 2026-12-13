@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Senso.Pages.ProfilesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Padding="36,24,36,36" RowSpacing="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Profili" />
+        <TextBlock
+            Grid.Row="1"
+            MaxWidth="760"
+            HorizontalAlignment="Left"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="Un profilo si attiva da solo quando parte uno dei suoi eseguibili; se ne sono aperti più di uno vince il gioco avviato per ultimo. Senza giochi aperti vale il Predefinito. Zone morte, trigger e luce si impostano nelle rispettive pagine."
+            TextWrapping="Wrap" />
+
+        <Grid Grid.Row="2" ColumnSpacing="24">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="260" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <ListView x:Name="List" SelectionChanged="OnSelected" />
+                <Button
+                    Grid.Row="1"
+                    HorizontalAlignment="Stretch"
+                    Click="OnNew"
+                    Style="{StaticResource AccentButtonStyle}">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE710;" />
+                        <TextBlock Text="Nuovo profilo" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+
+            <ScrollViewer Grid.Column="1">
+                <Border
+                    Padding="20"
+                    VerticalAlignment="Top"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8">
+                    <StackPanel MaxWidth="560" HorizontalAlignment="Left" Spacing="16">
+                        <TextBlock x:Name="NameText" Style="{StaticResource SubtitleTextBlockStyle}" />
+
+                        <StackPanel x:Name="GameFields" Spacing="16">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBox
+                                    x:Name="RenameBox"
+                                    Width="260"
+                                    Header="Nome" />
+                                <Button
+                                    VerticalAlignment="Bottom"
+                                    Click="OnRename"
+                                    Content="Rinomina" />
+                            </StackPanel>
+                            <TextBox
+                                x:Name="ExeBox"
+                                Header="Eseguibili, separati da ;"
+                                LostFocus="OnExeLostFocus"
+                                PlaceholderText="eldenring.exe; start_protected_game.exe" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <AutoSuggestBox
+                                    x:Name="ProcessBox"
+                                    Width="260"
+                                    GotFocus="OnProcessFocus"
+                                    PlaceholderText="Aggiungi da un processo aperto"
+                                    QueryIcon="Add"
+                                    QuerySubmitted="OnProcessSubmitted"
+                                    TextChanged="OnProcessTextChanged" />
+                                <Button Click="OnBrowse" Content="Sfoglia…" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <ComboBox
+                            x:Name="ModeBox"
+                            MinWidth="260"
+                            Header="Modalità"
+                            SelectionChanged="OnModeChanged" />
+                        <ToggleSwitch
+                            x:Name="AntiCheatSwitch"
+                            Header="Ignora l'anti-cheat (resta nella modalità scelta)"
+                            Toggled="OnAntiCheatToggled" />
+                        <TextBlock
+                            x:Name="AntiCheatHint"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Style="{StaticResource CaptionTextBlockStyle}"
+                            Text="Con un anti-cheat kernel (Easy Anti-Cheat, BattlEye, Vanguard…) il motore passa in passthrough, perché il dispositivo virtuale o HidHide potrebbero essere rifiutati o segnalati. Ignoralo solo se sai che il gioco li accetta."
+                            TextWrapping="Wrap" />
+
+                        <Button
+                            x:Name="DeleteButton"
+                            Click="OnDelete"
+                            Content="Elimina profilo" />
+                    </StackPanel>
+                </Border>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</Page>

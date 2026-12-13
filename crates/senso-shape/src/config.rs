@@ -1,6 +1,6 @@
 //! Shaping settings in `%LOCALAPPDATA%\Senso\core.ini`.
 //!
-//! One `key = value` per line; `#` starts a comment. Missing keys keep
+//! One `key = value` per line; ` # ` starts a comment (see [`split_line`]). Missing keys keep
 //! their defaults, which change nothing. Fractions are written `0.1` or
 //! `10%`.
 //!
@@ -51,10 +51,29 @@ pub fn read() -> String {
 
 /// Splits a line into key and value, without comments. `None` for blank
 /// and comment lines.
+///
+/// A comment is a `#` at the start of the line, or a `#` after a space and
+/// followed by a space or the end of the line, so colours like `#FF0078`
+/// stay values.
 pub fn split_line(line: &str) -> Option<(&str, &str)> {
-    let line = line.split('#').next().unwrap_or("");
+    let line = strip_comment(line);
     let (k, v) = line.split_once('=')?;
     Some((k.trim(), v.trim()))
+}
+
+fn strip_comment(line: &str) -> &str {
+    if line.trim_start().starts_with('#') {
+        return "";
+    }
+    let b = line.as_bytes();
+    for (i, _) in line.match_indices('#') {
+        let before = i > 0 && b[i - 1].is_ascii_whitespace();
+        let after = b.get(i + 1).is_none_or(|c| c.is_ascii_whitespace());
+        if before && after {
+            return &line[..i];
+        }
+    }
+    line
 }
 
 /// Returns `text` with `key` set to `value`, or removed when `value` is
@@ -357,6 +376,17 @@ r2.end = 90%
         assert!(t.ends_with("r2.end=90%\n"));
         let t = set_key(&t, "left.inner", None);
         assert_eq!(t, "virtual=1\n# note\nr2.end=90%\n");
+    }
+
+    #[test]
+    fn comments() {
+        assert_eq!(split_line("# note = x"), None);
+        assert_eq!(
+            split_line("light = #FF0078 # pink"),
+            Some(("light", "#FF0078"))
+        );
+        assert_eq!(split_line("a=1 #"), Some(("a", "1")));
+        assert_eq!(split_line("a=b#c"), Some(("a", "b#c")));
     }
 
     #[test]

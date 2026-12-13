@@ -2,7 +2,7 @@
 
 Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetooth.
 
-> Stato: **fase 4**. Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. Sul pad virtuale applica zone morte, curve e corsa dei trigger, configurabili a caldo. In passthrough non scrive mai al controller. Profili per gioco e app arrivano nella fase 5. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
+> Stato: **fase 5**. Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. Sul pad virtuale applica zone morte, curve e corsa dei trigger, configurabili a caldo. I profili per gioco cambiano modalità e impostazioni da soli quando parte il gioco, e l'app WinUI 3 mostra tutto con un'anteprima dal vivo. In passthrough non scrive mai al controller. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
 
 ## Obiettivi
 
@@ -30,9 +30,9 @@ Per i giochi con anti-cheat kernel c'è la modalità **passthrough**: nessun dis
 | `crates/senso-proto` | Protocollo DualSense: report, CRC, effetti dei trigger. Niente I/O |
 | `crates/senso-hid` | Accesso HID Win32: enumerazione, lettura, scrittura, feature report |
 | `crates/senso-shape` | Zone morte, curve, inversione assi e corsa dei trigger, con la loro configurazione |
-| `crates/senso-core` | Motore in tray: rilevamento dei controller, lettura ad alta priorità, pad virtuale USB/IP, HidHide, inoltro degli output |
+| `crates/senso-core` | Motore in tray: rilevamento dei controller, lettura ad alta priorità, pad virtuale USB/IP, HidHide, inoltro degli output, profili, overlay, pipe per l'app |
 | `crates/senso-cli` | Strumento diagnostico `sensoctl` |
-| `app/Senso` | Interfaccia WinUI 3 (.NET 10, Windows App SDK) |
+| `app/Senso` | App WinUI 3 (.NET 10, Windows App SDK): dispositivo, levette, trigger, luce, profili, impostazioni |
 | `docs/PLAN.md` | Piano e decisioni |
 
 ## Compilare
@@ -51,7 +51,9 @@ cargo run --release -p senso-core              # in tray
 cargo run --release -p senso-core -- --console # con log nel terminale
 ```
 
-Il log sta in `%LOCALAPPDATA%\Senso\logs\core.log`. Dal menu della tray: "DualSense virtuale", "Apri Senso" ed "Esci".
+Il log sta in `%LOCALAPPDATA%\Senso\logs\core.log`. Dal menu della tray: profilo attivo, "DualSense virtuale" (modalità predefinita), "Apri Senso" ed "Esci".
+
+I messaggi del motore (cambio profilo, anti-cheat, controller collegato, batteria scarica) compaiono in un overlay proprio in basso a destra, perché le notifiche di Windows possono essere disattivate.
 
 ### DualSense virtuale
 
@@ -61,6 +63,23 @@ Richiede [usbip-win2](https://github.com/vadimgrn/usbip-win2) 0.9.8.1, 0.9.8.0 o
 - Ogni modifica a HidHide viene prima annotata in `%LOCALAPPDATA%\Senso\hidhide.journal`. Spegnendo la modalità, uscendo o riavviando il motore dopo un crash, il motore annulla esattamente quelle modifiche e il controller torna visibile.
 - Per i giochi su Steam, Steam Input va disattivato, altrimenti Steam prende il controller.
 - Per ora il pad virtuale espone solo la funzione HID: niente altoparlante, microfono e vibrazione HD (fase 6).
+
+### Profili per gioco
+
+Il profilo Predefinito è `core.ini`. Ogni gioco può avere un file in `%LOCALAPPDATA%\Senso\profiles\NOME.ini`; le chiavi che non imposta vengono dal Predefinito.
+
+```ini
+exe = eldenring.exe; start_protected_game.exe
+mode = virtual              # virtual | passthrough; senza: come il Predefinito
+anticheat = ignore          # resta nella modalità scelta anche con un anti-cheat kernel
+light = #FF0078             # barra luminosa; none per lasciarla al gioco
+player = 1                  # LED giocatore 1-5, off, none
+left.inner = 12%            # qualsiasi chiave di zone morte e curve
+```
+
+Ogni secondo il motore guarda i processi aperti: vince il gioco avviato per ultimo, e senza giochi vale il Predefinito. Con un anti-cheat kernel noto (Easy Anti-Cheat, BattlEye, Vanguard, EA Javelin, nProtect, FACEIT) il motore passa in passthrough finché il gioco resta aperto, salvo `anticheat = ignore`.
+
+L'app crea e modifica i profili; i file restano di testo e si possono anche scrivere a mano.
 
 ### Zone morte e curve
 
@@ -83,6 +102,14 @@ Le chiavi delle levette sono `left.*` e `right.*`, quelle dei trigger `l2.*` e `
 - Le curve agiscono sulla distanza dal centro, non sui singoli assi: le diagonali restano diagonali.
 - I bit digitali L2/R2 seguono la corsa elaborata.
 - L'effetto adattivo dei trigger resta del gioco.
+
+## App
+
+```powershell
+dotnet build app/Senso -c Release
+```
+
+Si apre dal menu della tray ("Apri Senso") o con un clic sull'icona. Legge stato e valori dal vivo dal motore sulla pipe `\\.\pipe\senso` e scrive le impostazioni nei file in `%LOCALAPPDATA%\Senso`, che il motore rilegge entro un secondo. Dalle impostazioni si attiva l'avvio del motore con Windows (attività dell'Utilità di pianificazione) e si sceglie il tema.
 
 ## Strumento diagnostico
 

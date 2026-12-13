@@ -5,8 +5,10 @@
 //! message-only windows miss broadcasts such as `TaskbarCreated` and
 //! `WM_SETTINGCHANGE`.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 
 use senso_proto::Transport;
 use senso_proto::input::Battery;
@@ -29,17 +31,23 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::engine::{DeviceStatus, Engine};
 use crate::hotplug::Hotplug;
 use crate::icon::{self, Icon};
+use crate::ipc::{self, IpcState, json_str};
 use crate::log::log;
+use crate::overlay::Overlay;
+use crate::profiles::{self, Active, ProfileDir};
 use crate::settings::Settings;
 use crate::win::{Notifier, WM_APP_DEVICES, WM_APP_STATUS, WM_APP_TRAY, wide};
+use crate::{anticheat, procs};
 
 const TIMER_RESCAN: usize = 1;
 /// Coalesces bursts of device notifications into one rescan.
 const RESCAN_DELAY_MS: u32 = 300;
 const RETRY_DELAY_MS: u32 = 2100;
-/// Checks `core.ini` for new shaping settings.
-const TIMER_SETTINGS: usize = 2;
-const SETTINGS_POLL_MS: u32 = 1000;
+/// Looks at running processes and settings files to pick the profile.
+const TIMER_TICK: usize = 2;
+const TICK_MS: u32 = 1000;
+/// Battery level that shows a warning.
+const LOW_BATTERY: u8 = 15;
 
 const CMD_OPEN: usize = 1;
 const CMD_EXIT: usize = 2;
@@ -56,7 +64,14 @@ struct App {
     icon_on: Option<Icon>,
     icon_off: Option<Icon>,
     taskbar_created: u32,
-    settings: Settings,
+    profiles: ProfileDir,
+    /// Profile in use; `None` before the first tick.
+    active: Option<Active>,
+    problems: Vec<String>,
+    overlay: Option<Overlay>,
+    ipc: Arc<IpcState>,
+    /// Controllers already warned about a low battery.
+    low_battery: HashSet<String>,
 }
 
 /// Runs the engine until the user picks "Exit" or the session ends.
@@ -111,18 +126,21 @@ pub fn run() -> i32 {
             icon_on: icon::tray_icon(light, false),
             icon_off: icon::tray_icon(light, true),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
-            settings: Settings::load(),
+            profiles: ProfileDir::default(),
+            active: None,
+            problems: Vec::new(),
+            overlay: Overlay::new(),
+            ipc: Arc::new(IpcState::default()),
+            low_battery: HashSet::new(),
         });
         let app = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
-        if (*app).settings.virtual_pad
-            && let Err(why) = (*app).engine.set_virtual_mode(true)
-        {
-            log!("virtual mode unavailable: {why}");
-        }
+        ipc::start((*app).ipc.clone());
+        // The mode is chosen before the first controller is opened.
+        (*app).tick();
         (*app).add_icon();
         (*app).rescan();
-        SetTimer(hwnd, TIMER_SETTINGS, SETTINGS_POLL_MS, None);
+        SetTimer(hwnd, TIMER_TICK, TICK_MS, None);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -156,7 +174,142 @@ impl App {
         }
     }
 
+    fn notify(&mut self, title: &str, body: &str) {
+        if let Some(o) = &mut self.overlay {
+            o.show(title, body);
+        }
+    }
+
+    /// Chooses the profile from the running processes and the settings
+    /// files, and applies it when it changed.
+    fn tick(&mut self) {
+        self.profiles.refresh();
+        let exes: HashSet<&str> = self
+            .profiles
+            .profiles
+            .iter()
+            .flat_map(|p| p.exes.iter().map(String::as_str))
+            .collect();
+        let procs = procs::snapshot(|n| exes.contains(n));
+        let core = senso_shape::config::read();
+        let (active, problems) = profiles::resolve(&core, &self.profiles.profiles, &procs);
+        if problems != self.problems {
+            for p in &problems {
+                log!("settings: {p}");
+            }
+            self.problems = problems;
+        }
+        let prev = self.active.take();
+        if prev.as_ref() != Some(&active) {
+            self.apply(prev.as_ref(), &active);
+        }
+        self.active = Some(active);
+        self.publish_status();
+    }
+
+    fn apply(&mut self, prev: Option<&Active>, a: &Active) {
+        if a.virtual_mode != self.engine.virtual_mode()
+            && let Err(why) = self.engine.set_virtual_mode(a.virtual_mode)
+        {
+            log!("virtual mode unavailable: {why}");
+        }
+        if prev.is_none_or(|p| p.config != a.config || p.light != a.light) {
+            self.engine.publish(a);
+            let lines = a.config.to_lines();
+            log!(
+                "shaping: {}",
+                if lines.is_empty() {
+                    "off".into()
+                } else {
+                    lines.join(", ")
+                }
+            );
+        }
+        if let Some(p) = prev {
+            let name = a.profile.as_deref().unwrap_or("Predefinito");
+            let mode = if self.engine.virtual_mode() {
+                "DualSense virtuale"
+            } else {
+                "Passthrough"
+            };
+            if p.forced_by != a.forced_by {
+                match &a.forced_by {
+                    Some(f) => self.notify(
+                        &format!("Anti-cheat: {}", anticheat::product(f)),
+                        "Passthrough finché il gioco resta aperto",
+                    ),
+                    None => self.notify("Anti-cheat chiuso", &format!("{name} · {mode}")),
+                }
+            } else if p.profile != a.profile || p.virtual_mode != a.virtual_mode {
+                self.notify(&format!("Profilo: {name}"), mode);
+            }
+        }
+        if prev.is_none_or(|p| p.profile != a.profile) {
+            log!("profile: {}", a.profile.as_deref().unwrap_or("default"));
+        }
+        self.refresh();
+    }
+
+    /// Hands the current status to app clients.
+    fn publish_status(&self) {
+        let opt = |s: Option<&str>| s.map_or("null".to_string(), json_str);
+        let a = self.active.as_ref();
+        let mut devices = Vec::new();
+        for d in self.engine.statuses() {
+            let (level, charging) = match d.battery {
+                Some(Battery::Charging(p)) => (Some(p), true),
+                Some(Battery::Full) => (Some(100), true),
+                Some(b) => (b.percent(), false),
+                None => (None, false),
+            };
+            devices.push(format!(
+                "{{\"serial\":{},\"product\":{},\"transport\":\"{}\",\"battery\":{},\"charging\":{},\"rate\":{},\"virtual\":{}}}",
+                json_str(&d.serial),
+                json_str(&d.product),
+                match d.transport {
+                    Transport::Usb => "usb",
+                    Transport::Bluetooth => "bluetooth",
+                },
+                level.map_or("null".into(), |l| l.to_string()),
+                charging,
+                d.rate,
+                d.virtual_pad
+            ));
+        }
+        let status = format!(
+            "{{\"type\":\"status\",\"version\":\"{}\",\"profile\":{},\"virtual\":{},\"defaultVirtual\":{},\"virtualUnavailable\":{},\"forcedBy\":{},\"devices\":[{}]}}",
+            env!("CARGO_PKG_VERSION"),
+            opt(a.and_then(|a| a.profile.as_deref())),
+            self.engine.virtual_mode(),
+            Settings::load().virtual_pad,
+            opt(Engine::virtual_unavailable().as_deref()),
+            opt(a
+                .and_then(|a| a.forced_by.as_deref())
+                .map(anticheat::product)),
+            devices.join(",")
+        );
+        self.ipc.set(status, self.engine.live());
+    }
+
     fn refresh(&mut self) {
+        let mut warn = Vec::new();
+        for s in self.engine.statuses() {
+            match s.battery {
+                Some(Battery::Discharging(p)) if p <= LOW_BATTERY => {
+                    if self.low_battery.insert(s.serial.clone()) {
+                        warn.push(p);
+                    }
+                }
+                Some(Battery::Charging(_) | Battery::Full) => {
+                    self.low_battery.remove(&s.serial);
+                }
+                _ => {}
+            }
+        }
+        for p in warn {
+            self.notify("Batteria scarica", &format!("DualSense · {p}%"));
+        }
+        self.publish_status();
         let mut nid = self.tray_data();
         nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         self.fill_icon_and_tip(&mut nid);
@@ -192,6 +345,9 @@ impl App {
 
     fn rescan(&mut self) {
         let retry = self.engine.rescan();
+        for (title, body) in self.engine.take_events() {
+            self.notify(&title, &body);
+        }
         self.refresh();
         if retry {
             // SAFETY: timer owned by this window.
@@ -223,17 +379,24 @@ impl App {
                 AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&describe(s)).as_ptr());
             }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            if let Some(a) = &self.active {
+                let name = a.profile.as_deref().unwrap_or("Predefinito");
+                let mode = match &a.forced_by {
+                    Some(f) => format!("passthrough ({})", anticheat::product(f)),
+                    None if self.engine.virtual_mode() => "virtuale".into(),
+                    None => "passthrough".into(),
+                };
+                let text = format!("Profilo: {name} · {mode}");
+                AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&text).as_ptr());
+            }
+            let default_virtual = Settings::load().virtual_pad;
             match Engine::virtual_unavailable() {
-                Some(why) if !self.engine.virtual_mode() => {
+                Some(why) if !default_virtual => {
                     let text = format!("DualSense virtuale: {why}");
                     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&text).as_ptr());
                 }
                 _ => {
-                    let check = if self.engine.virtual_mode() {
-                        MF_CHECKED
-                    } else {
-                        0
-                    };
+                    let check = if default_virtual { MF_CHECKED } else { 0 };
                     let text = wide("DualSense virtuale");
                     AppendMenuW(menu, MF_STRING | check, CMD_VIRTUAL, text.as_ptr());
                 }
@@ -256,16 +419,13 @@ impl App {
         }
     }
 
+    /// Flips the default mode; a game profile or an anti-cheat may still
+    /// override it.
     fn toggle_virtual(&mut self) {
-        let on = !self.engine.virtual_mode();
-        match self.engine.set_virtual_mode(on) {
-            Ok(()) => {
-                self.settings.virtual_pad = on;
-                self.settings.save();
-            }
-            Err(why) => log!("virtual mode unavailable: {why}"),
-        }
-        self.refresh();
+        let mut settings = Settings::load();
+        settings.virtual_pad = !settings.virtual_pad;
+        settings.save();
+        self.tick();
     }
 
     fn open_app(&self) {
@@ -364,8 +524,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SetTimer(hwnd, TIMER_RESCAN, RESCAN_DELAY_MS, None);
                 0
             }
-            WM_TIMER if wparam == TIMER_SETTINGS => {
-                app.engine.reload_shaping();
+            WM_TIMER if wparam == TIMER_TICK => {
+                app.tick();
                 0
             }
             WM_TIMER if wparam == TIMER_RESCAN => {

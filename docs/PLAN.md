@@ -138,12 +138,25 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
 - L'anteprima grafica con il cerchio della levetta passa alla fase 5. Serve l'app WinUI 3 e un canale con il motore, perché con il pad virtuale attivo solo il motore vede i valori grezzi.
 - Verificato via Bluetooth: con `left.deadzone=scaled` e `left.inner=45%` il drift a riposo della levetta sinistra (150,130) arriva al gioco come 128,128 entro un secondo dalla modifica, senza riavviare il motore.
 
-### Fase 5 — Profili per gioco e app WinUI 3
-- Watcher dei processi (ETW `Microsoft-Windows-Kernel-Process`, o polling leggero ogni 2 s). Il profilo cambia all'avvio del gioco.
-- Profilo = modalità (passthrough o virtuale) + impostazioni di zona morta e trigger.
-- Lista di giochi con anti-cheat kernel che forzano il passthrough.
-- App: pagine Dispositivo, Levette, Trigger, Luce, Profili e Impostazioni (avvio con Windows tramite Task Scheduler, tema).
-- Avvisi in un overlay nostro, che non dipende dalle notifiche di Windows (possono essere disattivate).
+### Fase 5 — Profili per gioco e app WinUI 3 ✅
+- **Profili.** Il Predefinito è `core.ini` (`virtual`, zone morte, `light`, `player`). Un profilo di gioco è `profiles\NOME.ini` con `exe`, `mode`, `anticheat` e qualsiasi chiave del Predefinito; quelle mancanti vengono ereditate. Il testo effettivo è il Predefinito seguito dal profilo, e l'ultima riga vince.
+- **Watcher dei processi.** Polling ogni secondo con `CreateToolhelp32Snapshot` invece di ETW: il provider `Microsoft-Windows-Kernel-Process` in tempo reale richiede l'elevazione, e il motore gira senza. L'ora di avvio (`GetProcessTimes`) si legge solo per i processi che compaiono in un profilo. Se più giochi sono aperti, vince quello avviato per ultimo.
+- **Anti-cheat.** Una lista di processi che esistono solo mentre gira un gioco protetto: i servizi di Easy Anti-Cheat, BattlEye, EA Javelin, nProtect e FACEIT, e per Vanguard il gioco stesso, perché `vgc` resta sempre attivo. Con uno di questi aperto il motore passa in passthrough, salvo `anticheat = ignore` nel profilo.
+- **Applicazione.** Quando il profilo effettivo cambia, il motore cambia modalità (HidHide e pad virtuale), pubblica il nuovo `Shaper` ai thread di lettura e manda la luce al pad virtuale. La luce parte una volta per pad e per valore, così non copre di continuo quella del gioco.
+- **Overlay.** Una finestra Win32 nostra, `WS_EX_NOACTIVATE`, in basso a destra sopra la barra delle applicazioni, con angoli arrotondati DWM e i colori dei flyout di Windows 11. Mostra cambio profilo, anti-cheat, controller collegato e batteria sotto il 15%, per 4 secondi. Non dipende dalle notifiche di Windows.
+- **IPC.** Named pipe `\\.\pipe\senso`, solo dal motore all'app, a righe JSON: `status` (controller, profilo, modalità, anti-cheat) ad ogni cambio e almeno ogni secondo, `live` (levette e trigger grezzi ed elaborati) fino a 60 volte al secondo quando cambiano. Le impostazioni vanno nell'altro verso tramite i file, che il motore rilegge entro un secondo: una sola fonte di verità, modificabile anche a mano.
+- **App WinUI 3**, pagine:
+  - Dispositivo: profilo attivo, modalità predefinita, avviso anti-cheat, controller con batteria e frequenza;
+  - Levette: per ogni levetta zona morta, curva e inversione, con il cerchio dal vivo (posizione grezza e quella che arriva al gioco, anelli delle zone morte);
+  - Trigger: corsa e curva, con barre dal vivo;
+  - Luce: colore della barra e LED giocatore;
+  - Profili: crea, rinomina, elimina; eseguibili scelti da un processo aperto o da file; modalità; eccezione anti-cheat;
+  - Impostazioni: avvio con Windows tramite un'attività `ONLOGON` dell'Utilità di pianificazione (non richiede l'elevazione), tema, cartella dei file.
+  Le pagine di modifica scelgono il profilo da modificare. In un profilo di gioco un valore "nessuna modifica" viene scritto esplicito, altrimenti erediterebbe quello del Predefinito.
+- Verificato via Bluetooth:
+  - un profilo di prova su `ping.exe` si attiva entro 2 secondi dall'avvio del processo (passthrough e zona morta 30%) e torna al Predefinito alla chiusura, con l'overlay;
+  - dall'app, zona morta "radiale scalata" al 20% sulla levetta sinistra: il file cambia, il motore la applica entro un secondo e l'anteprima mostra 148,129 grezzo → 128,128 al gioco;
+  - tutte le pagine si aprono senza errori.
 
 ### Fase 6 (opzionale) — Haptics e altoparlante via BT
 - Interfacce audio USB (UAC1, isocrone a 48 kHz, 4 canali) sul pad virtuale.

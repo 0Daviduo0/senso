@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Senso.Pages.SticksPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Senso.Controls">
+    <ScrollViewer>
+        <StackPanel
+            MaxWidth="1000"
+            Padding="36,24,36,36"
+            Spacing="16">
+            <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Levette" />
+            <controls:ProfilePicker />
+            <TextBlock
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Valgono con il DualSense virtuale. Le modifiche arrivano al motore entro un secondo, anche a gioco aperto."
+                TextWrapping="Wrap" />
+            <controls:StickEditor Side="left" Title="Levetta sinistra" />
+            <controls:StickEditor Side="right" Title="Levetta destra" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

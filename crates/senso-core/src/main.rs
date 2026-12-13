@@ -8,16 +8,24 @@
 //! - Virtual mode: a virtual wired DualSense stands in for each controller
 //!   and the physical one is hidden from games (see `engine`).
 //!
+//! Per-game profiles pick the mode, deadzones and light (see `profiles`);
+//! the app talks to the engine through a named pipe (see `ipc`).
+//!
 //! Pass `--console` to also log to the terminal that started it.
 
 #![windows_subsystem = "windows"]
 
+mod anticheat;
 mod engine;
 mod forward;
 mod hidhide;
 mod hotplug;
 mod icon;
+mod ipc;
 mod log;
+mod overlay;
+mod procs;
+mod profiles;
 mod settings;
 mod shaping;
 mod tray;
