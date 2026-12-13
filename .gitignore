@@ -1,0 +1,12 @@
+# Rust
+/target/
+
+# .NET
+bin/
+obj/
+*.user
+.vs/
+
+# Local captures and logs
+/captures/
+*.log

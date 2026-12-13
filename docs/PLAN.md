@@ -1,0 +1,138 @@
+# Senso — gestore DualSense nativo per Windows
+
+Nome provvisorio. Obiettivo: un solo programma, leggero e con l'aspetto di Windows 11, che gestisce un DualSense via USB e Bluetooth:
+
+- zone morte e curve delle levette e dei trigger;
+- trigger adattivi, barra luminosa, LED giocatore e vibrazione gestiti dal gioco, come se il controller fosse collegato direttamente;
+- nessuna emulazione Xbox o DS4, almeno per ora.
+
+Il lavoro procede per fasi. Alla fine di ognuna si fa commit e push, poi ci si ferma per la revisione.
+
+## 1. Il vincolo che decide l'architettura
+
+I giochi con supporto nativo (Sony PC SDK, SDL, Unreal, Unity, motori proprietari) aprono il DualSense **direttamente via HID**. Leggono gli input report e scrivono gli output report: trigger, barra luminosa, motori. Ne segue che:
+
+1. **Senza modifiche all'input**, trigger adattivi e barra luminosa funzionano già da soli. Non serve nessun programma. Il programma deve solo non intromettersi, per esempio non scrivendo output report in concorrenza con il gioco.
+2. **Con le zone morte**, il gioco deve leggere un input *modificato*. Su Windows le strade sono solo due:
+
+| Strada | Come | Pro | Contro |
+|---|---|---|---|
+| **A. DualSense virtuale** (scelta) | Il nostro processo emula un DualSense *cablato* tramite un server USB/IP locale. usbip-win2 lo monta come vero dispositivo USB 054C:0CE6. HidHide nasconde il pad fisico ai giochi | Driver già firmati Microsoft e già installati qui (usbip-win2 0.9.8.1, HidHide 1.5.230). Niente test-signing. Stessa tecnica di DSZ, DSMaster, ds5-bt-haptics e dualsense-bluetooth-as-usb | Un salto in più (latenza misurata da DSZ: sotto 1 ms). Serve tradurre gli output report USB→BT. Possibili problemi con gli anti-cheat kernel |
+| B. Driver filtro HID nostro | Filtro KMDF sopra la collection HID: modifica i report in lettura | Nessun dispositivo virtuale, nessun HidHide | Va firmato: servono test-signing (Vanguard e FACEIT non partono) o la firma EV + attestation Microsoft. Un bug causa una BSOD. Manca il WDK |
+
+**Decisione: strada A**, con due modalità per gioco:
+
+- **Passthrough**: nessun pad virtuale, HidHide spento. Il gioco parla col controller vero. Niente zone morte, rischio anti-cheat zero. Predefinita per i giochi con anti-cheat kernel.
+- **Virtuale**: pad virtuale con l'input elaborato. Il gioco vede un DualSense USB e ne gestisce trigger e luce. Noi inoltriamo gli output report al controller fisico.
+
+## 2. Requisiti sul PC
+
+- usbip-win2 **0.9.8.1** (oppure 0.9.7.7 o 0.9.8.0; **mai 0.9.7.8**) e HidHide 1.5.x. Sono driver firmati e non serve il test-signing.
+- Nessun altro gestore DualSense attivo: DS4Windows, DSX, DSZ, DualSenseX.
+- Sviluppo: Rust stable (MSVC), .NET 10 SDK, VS Build Tools 2022 con il Windows SDK 10.0.26100. Il WDK non serve.
+
+## 3. Stack
+
+**Motore in Rust + interfaccia WinUI 3 in C# (.NET 10).**
+
+- **Motore `senso-core`, in Rust.** Il percorso critico (lettura HID, elaborazione, server USB/IP, inoltro output) non deve avere GC né allocazioni nel ciclo. Usa `windows-rs` per Win32: HID, SetupAPI e CfgMgr32, overlapped I/O, MMCSS. Gira come processo di sessione utente in tray, non come servizio. HidHide e usbip lavorano bene dalla sessione utente, e il motore deve vedere i processi in gioco.
+- **App `Senso`, in WinUI 3 / Windows App SDK.** È l'unico modo per avere davvero l'aspetto di Windows 11: Mica, controlli Fluent, tema chiaro/scuro e colore d'accento di sistema, impostazioni in stile pannello di Windows. Le UI Rust (egui, GPUI) non sembrano native.
+- **IPC.** Named pipe `\\.\pipe\senso` con messaggi binari compatti (stato, profili, eventi). L'app si apre solo per le impostazioni; il motore resta in tray.
+- **Alternativa più semplice.** Tutto in .NET 10, con motore NativeAOT. Una sola toolchain, ma il ciclo a ~1 kHz va scritto con attenzione: `Span`, buffer preallocati, `GC.TryStartNoGCRegion` non serve se non si alloca.
+
+## 4. Protocollo (riferimenti: Linux `hid-playstation.c`, SensePost, gist Nielk1)
+
+- **Input USB** `0x01`, 64 byte. **Input BT** `0x31`, 78 byte, con 1 byte di header in più e CRC32 finale. All'accoppiamento il BT manda prima un `0x01` ridotto. Si passa al `0x31` completo leggendo il feature report `0x05` (calibrazione).
+- **Output USB** `0x02`, 48 byte. **Output BT** `0x31`, 78 byte: `[0x31][seq<<4][0x10 tag][47 byte comuni][...][CRC32 LE]`. CRC32 standard (init 0xFFFFFFFF, xor finale) calcolato su `0xA2` + report. Seed per tipo di report: input `0xA1`, output `0xA2`, feature `0xA3`.
+- **Parte comune dell'output**:
+  - flag di validità (motori, trigger destro 0x04, trigger sinistro 0x08, luce, LED);
+  - motori;
+  - effetto trigger destro (modo + 10 parametri);
+  - effetto trigger sinistro;
+  - LED microfono;
+  - LED giocatore;
+  - RGB della barra luminosa.
+  Traduzione USB→BT: copiare il blocco comune, mettere l'header BT, ricalcolare il CRC.
+- **Feature report da emulare sul pad virtuale**: `0x05` (calibrazione, presa dal fisico), `0x09` (MAC; usare un MAC "locally administered", altrimenti Steam dà errore 1167), `0x20` (firmware).
+- **HD haptics**: sul pad USB sono audio, endpoint isocrono a 4 canali / 48 kHz, canali 3-4. Su BT diventano report `0x32` con PCM a 3 kHz, oppure `0x36`/`0x39` con l'altoparlante in Opus. È la fase più costosa, quindi è opzionale (fase 6).
+
+## 5. Fasi
+
+Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
+
+### Fase 0 — Ambiente ✅
+- Toolchain: Rust stable (MSVC) e .NET 10 SDK. Windows App SDK 2.7 via NuGet, senza workload.
+- Workspace: `senso-proto` (lib, puro), `senso-core` (bin), `senso-cli` (diagnostica), `app/Senso` (WinUI 3, unpackaged, Mica).
+- CI GitHub Actions: fmt, clippy e test in Rust, più la build dell'app.
+
+### Fase 1 — `senso-proto` + diagnostica
+- Parser e serializer degli input e output USB/BT, CRC32, feature `0x05`/`0x09`/`0x20`, effetti trigger tipizzati.
+- `senso-cli dump`: legge il pad reale (USB e BT), stampa stick, trigger, batteria e frequenza dei report.
+- `senso-cli light r g b` e `senso-cli trigger ...`: verificano la scrittura degli output su BT con CRC.
+- Test unitari su report catturati dal controller reale.
+
+### Fase 2 — Motore in passthrough
+- Enumerazione e hot-plug: `CM_Register_Notification`, distinzione USB/BT, riconnessione automatica.
+- Thread di lettura con overlapped I/O, priorità MMCSS "Games", zero allocazioni.
+- Tray: batteria, stato connessione, modalità attiva.
+- **Regola**: in passthrough il motore **non scrive** output mentre un gioco usa il pad. Scrive solo un colore di riposo quando nessuno lo usa, se l'utente lo vuole.
+
+### Fase 3 — Pad virtuale (nucleo del progetto)
+- Server USB/IP 1.1.1 in-process su `127.0.0.1`: `OP_REQ_DEVLIST`, `OP_REQ_IMPORT`, `CMD_SUBMIT`/`RET_SUBMIT`, `CMD_UNLINK`. Prima versione **solo HID**, senza interfacce audio.
+- Descrittori USB di un DualSense cablato, copiati byte per byte da un dump pubblico (come fanno i progetti citati).
+- Attach tramite l'IOCTL di usbip-win2 (`PLUGIN_HARDWARE`), con fallback su `usbip.exe attach`.
+- Client HidHide via `\\.\HidHide` + `DeviceIoControl`:
+  1. aggiungere l'istanza fisica alla blacklist;
+  2. mettere il nostro exe in whitelist;
+  3. attivare HidHide.
+  Ogni modifica va prima scritta in un **journal**. All'avvio dopo un crash, il journal permette di ripristinare tutto, così il controller non resta nascosto.
+- Pipeline input: report fisico → normalizzazione → elaborazione (fase 4) → report USB `0x01` virtuale, con contatore e timestamp coerenti.
+- Pipeline output: il gioco scrive `0x02` sul virtuale → inoltro al fisico. Su USB va così com'è; su BT va convertito in `0x31` + CRC. I report identici ripetuti vanno limitati: Steam ne manda circa 100/s.
+- Verifica: un gioco nativo (es. Horizon Zero Dawn Remastered, Spider-Man 2) vede il DualSense, e trigger e luce rispondono via BT.
+
+### Fase 4 — Zone morte e curve
+- Levette:
+  - zona morta radiale, assiale e radiale scalata;
+  - zona morta esterna;
+  - anti-deadzone;
+  - curva di risposta (lineare, esponenziale, punti personalizzati);
+  - inversione degli assi.
+- Trigger:
+  - inizio e fine corsa;
+  - curva;
+  - nessuna modifica all'effetto adattivo, che resta del gioco.
+- Anteprima dal vivo nell'app: cerchio della levetta con la posizione grezza e quella elaborata.
+
+### Fase 5 — Profili per gioco e app WinUI 3
+- Watcher dei processi (ETW `Microsoft-Windows-Kernel-Process`, o polling leggero ogni 2 s). Il profilo cambia all'avvio del gioco.
+- Profilo = modalità (passthrough o virtuale) + impostazioni di zona morta e trigger.
+- Lista di giochi con anti-cheat kernel che forzano il passthrough.
+- App: pagine Dispositivo, Levette, Trigger, Luce, Profili e Impostazioni (avvio con Windows tramite Task Scheduler, tema).
+- Avvisi in un overlay nostro, che non dipende dalle notifiche di Windows (possono essere disattivate).
+
+### Fase 6 (opzionale) — Haptics e altoparlante via BT
+- Interfacce audio USB (UAC1, isocrone a 48 kHz, 4 canali) sul pad virtuale.
+- Canali 3-4 → resample a 3 kHz → report `0x32`. Canali 1-2 → Opus → `0x36`/`0x39`.
+- Timer ad alta risoluzione, per non subire il throttling dei timer di Windows 11.
+
+## 6. Rischi noti
+
+- **Anti-cheat**: con usbip-win2 + HidHide, per FACEIT, Vanguard e Ricochet DSMaster consiglia il passthrough. Gestito con la modalità per profilo.
+- **usbip-win2 0.9.7.8** corrompe la memoria (segnalato dall'autore, citato da DSZ). Accettare solo 0.9.7.7, 0.9.8.0 o 0.9.8.1 e controllare la versione.
+- **Steam Input** va spento per i giochi che usano il pad virtuale, altrimenti Steam prende il controller.
+- **Crash con HidHide attivo**: il controller sparisce per tutti. Il journal di ripristino è obbligatorio fin dalla fase 3.
+- **Game Bar e aggiornamenti Windows di ottobre 2026**: secondo DSZ, la Game Bar non legge più i DualSense silenziosi. DSZ ovvia richiedendo un input report ogni circa 4 ms dopo 40 ms di silenzio. Da verificare.
+- Alcuni giochi abilitano gli effetti DualSense **solo via USB**. Il pad virtuale, che è "USB", può sbloccarli anche via BT, con trigger e luce ma senza HD haptics finché non c'è la fase 6.
+
+## 7. Fonti
+
+- Linux `hid-playstation.c`: https://raw.githubusercontent.com/torvalds/linux/master/drivers/hid/hid-playstation.c
+- SensePost, DualSense reverse engineering: https://sensepost.com/blog/2020/dualsense-reverse-engineering/
+- Trigger effect gist (Nielk1): https://gist.github.com/Nielk1/6d54cc2c00d2201ccb8c2720ad7538db
+- DSZ (Rust, usbip-win2 + HidHide, zone morte): https://github.com/MaximumFreak/dsz
+- DSMaster (Rust, passthrough per anti-cheat): https://github.com/tassak-dozu/DSMaster
+- ds5-bt-haptics (C#, haptics BT 0x32): https://github.com/yyusvf/ds5-bt-haptics
+- dualsense-bluetooth-as-usb (Python, descrittori USB): https://github.com/arpan2711/dualsense-bluetooth-as-usb
+- usbip-win2: https://github.com/vadimgrn/usbip-win2
+- HidHide API: https://docs.nefarius.at/projects/HidHide/API-Documentation/
+- Microsoft VHF (alternativa scartata): https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/virtual-hid-framework--vhf-

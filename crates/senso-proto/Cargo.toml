@@ -1,0 +1,11 @@
+[package]
+name = "senso-proto"
+description = "DualSense HID protocol: report parsing, serialization and CRC. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
