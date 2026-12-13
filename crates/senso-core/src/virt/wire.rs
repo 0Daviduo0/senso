@@ -25,14 +25,17 @@ pub const DIR_OUT: u32 = 0;
 pub const DIR_IN: u32 = 1;
 
 pub const HEADER: usize = 48;
-const ISO_DESCRIPTOR: usize = 16;
+pub const ISO_DESCRIPTOR: usize = 16;
+
+/// Most isochronous packets accepted in one URB.
+const MAX_PACKETS: usize = 1024;
 
 /// Linux errno values the client understands as URB status.
 pub const EPIPE: i32 = -32;
 pub const ECONNRESET: i32 = -104;
 
-/// Largest transfer accepted from the client. The virtual controller has
-/// no endpoint that moves more than a few hundred bytes.
+/// Largest transfer accepted from the client. The virtual controller moves
+/// at most a few hundred bytes per millisecond.
 const MAX_TRANSFER: u32 = 64 * 1024;
 
 /// Identity of the exported device, as sent in `OP_REP_DEVLIST` and
@@ -83,6 +86,14 @@ fn be32(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
+/// One packet of an isochronous transfer, as the client laid it out in
+/// its buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsoPacket {
+    pub offset: u32,
+    pub length: u32,
+}
+
 /// One `CMD_SUBMIT`.
 #[derive(Debug)]
 pub struct Submit {
@@ -93,6 +104,8 @@ pub struct Submit {
     pub setup: [u8; 8],
     /// Payload of an OUT transfer; empty for IN.
     pub data: Vec<u8>,
+    /// Packets of an isochronous transfer; empty otherwise.
+    pub packets: Vec<IsoPacket>,
 }
 
 #[derive(Debug)]
@@ -130,17 +143,33 @@ pub fn read_command(r: &mut impl Read) -> io::Result<Option<Command>> {
                 data.resize(length as usize, 0);
                 r.read_exact(&mut data)?;
             }
-            // The virtual controller has no isochronous endpoint, but the
-            // descriptors must still be consumed to stay in sync.
+            // Isochronous packet descriptors follow the OUT payload.
+            let mut iso = Vec::new();
             if packets > 0 {
-                if packets > 1024 {
+                if packets as usize > MAX_PACKETS {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "too many packets",
                     ));
                 }
-                let mut skip = vec![0u8; packets as usize * ISO_DESCRIPTOR];
-                r.read_exact(&mut skip)?;
+                let mut raw = vec![0u8; packets as usize * ISO_DESCRIPTOR];
+                r.read_exact(&mut raw)?;
+                for d in raw.as_chunks::<ISO_DESCRIPTOR>().0 {
+                    let p = IsoPacket {
+                        offset: be32(d, 0),
+                        length: be32(d, 4),
+                    };
+                    if p.offset
+                        .checked_add(p.length)
+                        .is_none_or(|end| end > length)
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "packet outside the buffer",
+                        ));
+                    }
+                    iso.push(p);
+                }
             }
             Ok(Some(Command::Submit(Submit {
                 seq,
@@ -149,6 +178,7 @@ pub fn read_command(r: &mut impl Read) -> io::Result<Option<Command>> {
                 length,
                 setup,
                 data,
+                packets: iso,
             })))
         }
         CMD_UNLINK => Ok(Some(Command::Unlink {
@@ -176,6 +206,37 @@ pub fn ret_submit(out: &mut Vec<u8>, seq: u32, status: i32, actual: u32, data: &
     out.extend_from_slice(&0u32.to_be_bytes()); // error_count
     out.extend_from_slice(&[0u8; 8]);
     out.extend_from_slice(data);
+}
+
+/// Writes a `RET_SUBMIT` for an isochronous transfer. `actual` holds the
+/// bytes moved by each packet; for IN, `data` is their payload packed
+/// without gaps, as the protocol requires.
+pub fn ret_submit_iso(
+    out: &mut Vec<u8>,
+    seq: u32,
+    start_frame: u32,
+    packets: &[IsoPacket],
+    actual: impl Fn(usize) -> u32,
+    data: &[u8],
+) {
+    out.clear();
+    out.extend_from_slice(&RET_SUBMIT.to_be_bytes());
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.extend_from_slice(&[0u8; 12]);
+    out.extend_from_slice(&0i32.to_be_bytes()); // status
+    let total: u32 = (0..packets.len()).map(&actual).sum();
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(&start_frame.to_be_bytes());
+    out.extend_from_slice(&(packets.len() as u32).to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes()); // error_count
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(data);
+    for (i, p) in packets.iter().enumerate() {
+        out.extend_from_slice(&p.offset.to_be_bytes());
+        out.extend_from_slice(&p.length.to_be_bytes());
+        out.extend_from_slice(&actual(i).to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes()); // status
+    }
 }
 
 /// A `RET_UNLINK`.
@@ -251,6 +312,71 @@ mod tests {
             Some(Command::Submit(s)) => assert!(s.data.is_empty()),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn iso_out_submit_reads_packets() {
+        let mut bytes = header(CMD_SUBMIT, 5, DIR_OUT, 1, 8);
+        bytes[32..36].copy_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        for (off, len) in [(0u32, 4u32), (4, 4)] {
+            bytes.extend_from_slice(&off.to_be_bytes());
+            bytes.extend_from_slice(&len.to_be_bytes());
+            bytes.extend_from_slice(&[0u8; 8]);
+        }
+        let mut r = &bytes[..];
+        match read_command(&mut r).unwrap() {
+            Some(Command::Submit(s)) => {
+                assert_eq!(s.data, [1, 2, 3, 4, 5, 6, 7, 8]);
+                assert_eq!(
+                    s.packets,
+                    [
+                        IsoPacket {
+                            offset: 0,
+                            length: 4
+                        },
+                        IsoPacket {
+                            offset: 4,
+                            length: 4
+                        }
+                    ]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn iso_packet_outside_buffer_is_rejected() {
+        let mut bytes = header(CMD_SUBMIT, 5, DIR_IN, 2, 8);
+        bytes[32..36].copy_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(&4u32.to_be_bytes());
+        bytes.extend_from_slice(&8u32.to_be_bytes());
+        bytes.extend_from_slice(&[0u8; 8]);
+        assert!(read_command(&mut &bytes[..]).is_err());
+    }
+
+    #[test]
+    fn ret_submit_iso_layout() {
+        let packets = [
+            IsoPacket {
+                offset: 0,
+                length: 196,
+            },
+            IsoPacket {
+                offset: 196,
+                length: 196,
+            },
+        ];
+        let mut out = Vec::new();
+        ret_submit_iso(&mut out, 4, 77, &packets, |_| 2, &[9, 9, 9, 9]);
+        assert_eq!(out.len(), HEADER + 4 + 2 * ISO_DESCRIPTOR);
+        assert_eq!(be32(&out, 24), 4); // actual_length
+        assert_eq!(be32(&out, 28), 77); // start_frame
+        assert_eq!(be32(&out, 32), 2); // number_of_packets
+        let d = &out[HEADER + 4 + ISO_DESCRIPTOR..];
+        assert_eq!((be32(d, 0), be32(d, 4), be32(d, 8)), (196, 196, 2));
     }
 
     #[test]

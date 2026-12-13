@@ -18,6 +18,7 @@
 mod anticheat;
 mod engine;
 mod forward;
+mod haptics;
 mod hidhide;
 mod hotplug;
 mod icon;

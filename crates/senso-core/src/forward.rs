@@ -8,9 +8,12 @@
 //! input. Bluetooth gets the report translated to `0x31` with its CRC.
 //! Identical consecutive reports are dropped: Steam and many games resend
 //! the same state about 100 times a second.
+//! Haptics: with a Bluetooth controller and audio on, the virtual pad gets
+//! its speaker and the audio goes to [`Haptics`], which shares the output
+//! sequence counter with the writer.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -18,6 +21,7 @@ use std::time::Duration;
 use senso_hid::{DeviceInfo, HidDevice};
 use senso_proto::{Transport, bridge, feature, output};
 
+use crate::haptics::Haptics;
 use crate::log::log;
 use crate::virt::{Features, VirtualPad};
 
@@ -57,14 +61,19 @@ impl Shared {
 
 /// A live virtual pad plus the thread forwarding its output.
 pub struct Link {
+    // Field order is drop order: the pad goes first, so no audio reaches a
+    // stopped haptics sender.
     pub pad: VirtualPad,
+    _haptics: Option<Haptics>,
     shared: Arc<Shared>,
     writer: Option<JoinHandle<()>>,
 }
 
 impl Link {
     /// Reads the feature reports the virtual pad mirrors, then creates it.
-    pub fn create(device: &HidDevice) -> std::io::Result<Self> {
+    /// `audio` asks for HD haptics, which only Bluetooth needs: a wired
+    /// controller would be served by its own speaker.
+    pub fn create(device: &HidDevice, audio: bool) -> std::io::Result<Self> {
         let info = &device.info;
         let bluetooth = info.transport == Transport::Bluetooth;
         let mut features = Features::default();
@@ -88,25 +97,39 @@ impl Link {
             ready: Condvar::new(),
             stop: AtomicBool::new(false),
         });
+        let seq = Arc::new(AtomicU8::new(0));
         let writer = {
-            let (shared, info) = (shared.clone(), info.clone());
+            let (shared, info, seq) = (shared.clone(), info.clone(), seq.clone());
             std::thread::Builder::new()
                 .name("senso-writer".into())
-                .spawn(move || writer(&info, &shared))?
+                .spawn(move || writer(&info, &shared, &seq))?
         };
         let sink = {
             let shared = shared.clone();
             Box::new(move |report: &[u8]| shared.push(report))
         };
-        let pad = match VirtualPad::create(features, sink) {
+        let haptics = if audio && bluetooth {
+            match Haptics::start(info, seq) {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    log!("controller {}: haptics failed: {e}", info.serial);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let pad = match VirtualPad::create(features, sink, haptics.as_ref().map(Haptics::sink)) {
             Ok(p) => p,
             Err(e) => {
+                drop(haptics);
                 stop(&shared, writer);
                 return Err(e);
             }
         };
         Ok(Self {
             pad,
+            _haptics: haptics,
             shared,
             writer: Some(writer),
         })
@@ -135,7 +158,7 @@ impl Drop for Link {
     }
 }
 
-fn writer(info: &DeviceInfo, shared: &Shared) {
+fn writer(info: &DeviceInfo, shared: &Shared, seq: &AtomicU8) {
     let device = match HidDevice::open(info) {
         Ok(d) => d,
         Err(e) => {
@@ -146,7 +169,6 @@ fn writer(info: &DeviceInfo, shared: &Shared) {
     let bluetooth = info.transport == Transport::Bluetooth;
     let mut out = vec![0u8; info.output_len.max(output::BT_LEN)];
     let mut bt = [0u8; output::BT_LEN];
-    let mut seq = 0u8;
     let mut failures = 0u32;
     loop {
         let report = {
@@ -178,10 +200,10 @@ fn writer(info: &DeviceInfo, shared: &Shared) {
         let len = info.output_len;
         out[..len].fill(0);
         if bluetooth {
-            if output::usb_to_bt(&report, seq, &mut bt).is_none() {
+            let s = seq.fetch_add(1, Ordering::Relaxed) & 0x0F;
+            if output::usb_to_bt(&report, s, &mut bt).is_none() {
                 continue;
             }
-            seq = (seq + 1) & 0x0F;
             out[..output::BT_LEN].copy_from_slice(&bt);
         } else {
             if report.first() != Some(&output::USB_ID) {

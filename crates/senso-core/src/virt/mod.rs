@@ -12,6 +12,14 @@
 //!
 //! An input report completes a pending interrupt-IN URB as soon as it
 //! arrives; with no URB pending it is kept and returned by the next one.
+//!
+//! With the audio layout the pad also has the wired controller's speaker
+//! (isochronous OUT, where games put HD haptics on channels 3-4) and
+//! microphone (isochronous IN, answered with silence). A host controller
+//! moves one isochronous packet per millisecond, and Windows' USB audio
+//! driver keeps its clock by that pace, so the pacer thread completes each
+//! isochronous URB only when its packets would have been sent. The speaker
+//! samples themselves go to the audio sink as soon as they arrive.
 
 mod descriptors;
 pub mod vhci;
@@ -23,12 +31,12 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use senso_proto::input::USB_LEN as INPUT_LEN;
 
 use self::descriptors as d;
-use self::wire::{Command, Submit};
+use self::wire::{Command, IsoPacket, Submit};
 use crate::log::log;
 
 pub use self::descriptors::SERIAL_PREFIX;
@@ -40,6 +48,36 @@ const DETACH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Called with each output report the game writes (`0x02`, wired layout).
 pub type OutputSink = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// What happens on the virtual speaker.
+pub enum AudioEvent<'a> {
+    /// PCM written by the host: 4 channels, 16-bit LE, 48 kHz.
+    Speaker(&'a [u8]),
+    /// The host closed the speaker stream.
+    SpeakerStopped,
+}
+
+/// Called with the virtual speaker's audio. Giving one selects the audio
+/// layout.
+pub type AudioSink = Box<dyn Fn(AudioEvent) + Send + Sync>;
+
+/// An isochronous URB that completes at `due`, with its reply ready.
+struct Held {
+    seq: u32,
+    due: Instant,
+    reply: Vec<u8>,
+}
+
+/// Audio class settings the host may read back.
+#[derive(Clone, Copy)]
+struct Unit {
+    mute: u8,
+    volume: i16,
+}
+
+const VOLUME_MIN: i16 = -60 * 256;
+const VOLUME_MAX: i16 = 0;
+const VOLUME_RES: i16 = 256;
 
 /// Feature reports the virtual controller answers with, already in their
 /// wired form (see `senso_proto::bridge::usb_feature`).
@@ -69,8 +107,14 @@ struct Connection {
 
 impl Connection {
     fn reply(&mut self, seq: u32, status: i32, actual: u32, data: &[u8]) {
-        wire::ret_submit(&mut self.buf, seq, status, actual, data);
-        if let Err(e) = self.stream.write_all(&self.buf) {
+        let mut buf = std::mem::take(&mut self.buf);
+        wire::ret_submit(&mut buf, seq, status, actual, data);
+        self.send(&buf);
+        self.buf = buf;
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        if let Err(e) = self.stream.write_all(bytes) {
             log!("virtual controller: send failed: {e}");
             let _ = self.stream.shutdown(Shutdown::Both);
         }
@@ -83,14 +127,25 @@ struct State {
     fresh: bool,
     idle: u8,
     conn: Option<Connection>,
+    /// Isochronous URBs waiting for their time.
+    held: Vec<Held>,
+    /// When the last held packet of each endpoint completes.
+    cursor: [Option<Instant>; 3],
+    /// Alternate setting of each interface.
+    alt: [u8; 4],
+    units: [Unit; 2],
 }
 
 struct Shared {
     serial: String,
     devnum: u32,
+    layout: &'static d::Layout,
+    /// Frame numbers count milliseconds from here.
+    epoch: Instant,
     state: Mutex<State>,
     features: Mutex<Features>,
     on_output: OutputSink,
+    on_audio: Option<AudioSink>,
     stop: AtomicBool,
     /// Virtual hub port once attached, 0 before.
     hub_port: AtomicI32,
@@ -108,6 +163,7 @@ pub struct VirtualPad {
     port: u16,
     server: Option<JoinHandle<()>>,
     attach: Option<JoinHandle<()>>,
+    pacer: Option<JoinHandle<()>>,
 }
 
 /// Distinguishes the serials of pads created during one run.
@@ -115,22 +171,42 @@ static NEXT_DEVNUM: AtomicU32 = AtomicU32::new(1);
 
 impl VirtualPad {
     /// Starts serving and asks the driver to attach. Returns at once; the
-    /// device appears in Windows a moment later.
-    pub fn create(features: Features, on_output: OutputSink) -> io::Result<Self> {
+    /// device appears in Windows a moment later. With `on_audio` the pad
+    /// is the full composite controller, speaker and microphone included.
+    pub fn create(
+        features: Features,
+        on_output: OutputSink,
+        on_audio: Option<AudioSink>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
         let devnum = NEXT_DEVNUM.fetch_add(1, Ordering::Relaxed);
+        let layout = if on_audio.is_some() {
+            &d::AUDIO
+        } else {
+            &d::HID_ONLY
+        };
         let shared = Arc::new(Shared {
-            serial: format!("{SERIAL_PREFIX}{devnum}"),
+            serial: format!("{SERIAL_PREFIX}{}{devnum}", layout.serial_tag),
             devnum,
+            layout,
+            epoch: Instant::now(),
             state: Mutex::new(State {
                 input: senso_proto::bridge::idle_input(),
                 fresh: true,
                 idle: 0,
                 conn: None,
+                held: Vec::new(),
+                cursor: [None; 3],
+                alt: [0; 4],
+                units: [Unit {
+                    mute: 0,
+                    volume: VOLUME_MAX,
+                }; 2],
             }),
             features: Mutex::new(features),
             on_output,
+            on_audio,
             stop: AtomicBool::new(false),
             hub_port: AtomicI32::new(0),
         });
@@ -156,11 +232,22 @@ impl VirtualPad {
                     Err(e) => log!("virtual controller {}: attach failed: {e}", s.serial),
                 })?
         };
+        let pacer = if layout.audio {
+            let s = shared.clone();
+            Some(
+                std::thread::Builder::new()
+                    .name("senso-iso".into())
+                    .spawn(move || pacer(&s))?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             shared,
             port,
             server: Some(server),
             attach: Some(attach),
+            pacer,
         })
     }
 
@@ -217,6 +304,9 @@ impl Drop for VirtualPad {
         if let Some(c) = self.shared.state().conn.as_ref() {
             let _ = c.stream.shutdown(Shutdown::Both);
         }
+        if let Some(t) = self.pacer.take() {
+            let _ = t.join();
+        }
         if let Some(t) = self.server.take() {
             // Wake the accept loop if it is still waiting. Only then: on
             // Windows a connect to a closed loopback port takes ~2 s to fail.
@@ -267,7 +357,7 @@ fn record(s: &Shared) -> wire::DeviceRecord<'static> {
         vendor: d::VID,
         product: d::PID,
         bcd_device: d::BCD_DEVICE,
-        num_interfaces: d::NUM_INTERFACES,
+        num_interfaces: s.layout.num_interfaces,
     }
 }
 
@@ -283,7 +373,10 @@ fn handshake(s: &Shared, stream: &mut TcpStream) -> io::Result<bool> {
             wire::op_header(&mut out, wire::OP_REP_DEVLIST, wire::ST_OK);
             out.extend_from_slice(&1u32.to_be_bytes());
             wire::device_record(&mut out, &record(s));
-            out.extend_from_slice(&[0x03, 0x00, 0x00, 0x00]); // HID interface
+            for i in s.layout.interfaces {
+                out.extend_from_slice(i);
+                out.push(0); // padding
+            }
             stream.write_all(&out)?;
             Ok(false)
         }
@@ -335,27 +428,109 @@ fn session(s: &Shared, stream: TcpStream) {
             }
         }
     }
-    s.state().conn = None;
+    let speaking = {
+        let mut st = s.state();
+        st.conn = None;
+        st.held.clear();
+        st.cursor = [None; 3];
+        std::mem::take(&mut st.alt)[d::IF_SPEAKER as usize] != 0
+    };
+    if speaking && let Some(a) = &s.on_audio {
+        a(AudioEvent::SpeakerStopped);
+    }
     if !s.stop.load(Ordering::Acquire) {
         log!("virtual controller {}: driver disconnected", s.serial);
     }
 }
 
+/// Completes held isochronous URBs when their time comes. Runs for the
+/// life of an audio pad; `thread::sleep` uses a high resolution timer on
+/// Windows, so the pace holds to well under a millisecond.
+fn pacer(s: &Shared) {
+    while !s.stop.load(Ordering::Acquire) {
+        let next = {
+            let mut st = s.state();
+            let now = Instant::now();
+            let State { held, conn, .. } = &mut *st;
+            // In submission order, so replies keep their sequence.
+            let mut i = 0;
+            while i < held.len() {
+                if held[i].due <= now {
+                    let h = held.remove(i);
+                    if let Some(c) = conn.as_mut() {
+                        c.send(&h.reply);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            held.iter().map(|h| h.due).min()
+        };
+        let wait = next
+            .map(|t| t.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::from_millis(2))
+            .min(Duration::from_millis(2));
+        std::thread::sleep(wait);
+    }
+}
+
 fn unlink(s: &Shared, seq: u32, victim: u32) {
     let mut st = s.state();
-    let Some(c) = st.conn.as_mut() else { return };
-    let found = c.waiting.iter().position(|&q| q == victim);
-    if let Some(i) = found {
-        c.waiting.remove(i);
+    let held = st.held.iter().position(|h| h.seq == victim);
+    if let Some(i) = held {
+        st.held.remove(i);
     }
-    let status = if found.is_some() { wire::ECONNRESET } else { 0 };
+    let Some(c) = st.conn.as_mut() else { return };
+    let mut found = held.is_some();
+    if let Some(i) = c.waiting.iter().position(|&q| q == victim) {
+        c.waiting.remove(i);
+        found = true;
+    }
+    let status = if found { wire::ECONNRESET } else { 0 };
     if let Err(e) = c.stream.write_all(&wire::ret_unlink(seq, status)) {
         log!("virtual controller: send failed: {e}");
     }
 }
 
+/// Holds an isochronous URB until its packets have had their time, one
+/// per millisecond after those already held on the same endpoint.
+fn hold(s: &Shared, u: &Submit, data: &[u8], actual: impl Fn(usize) -> u32) {
+    let mut st = s.state();
+    let now = Instant::now();
+    let ep = u.ep as usize;
+    // A cursor in the past means the stream paused: start again from now.
+    let start = st.cursor[ep].filter(|&c| c > now).unwrap_or(now);
+    let due = start + Duration::from_millis(u.packets.len() as u64);
+    st.cursor[ep] = Some(due);
+    let frame = start.duration_since(s.epoch).as_millis() as u32;
+    let mut reply = Vec::with_capacity(wire::HEADER + data.len() + 16 * u.packets.len());
+    wire::ret_submit_iso(&mut reply, u.seq, frame, &u.packets, actual, data);
+    st.held.push(Held {
+        seq: u.seq,
+        due,
+        reply,
+    });
+}
+
 fn submit(s: &Shared, u: Submit) {
     match (u.ep, u.dir) {
+        (d::EP_SPEAKER, wire::DIR_OUT) if s.layout.audio && !u.packets.is_empty() => {
+            if let Some(a) = &s.on_audio {
+                for p in &u.packets {
+                    let (o, n) = (p.offset as usize, p.length as usize);
+                    if n > 0 {
+                        a(AudioEvent::Speaker(&u.data[o..o + n]));
+                    }
+                }
+            }
+            hold(s, &u, &[], |i| u.packets[i].length);
+        }
+        (d::EP_MIC, wire::DIR_IN) if s.layout.audio && !u.packets.is_empty() => {
+            let size = |p: &IsoPacket| p.length.min(d::MIC_PACKET);
+            let total: u32 = u.packets.iter().map(size).sum();
+            let silence = vec![0u8; total as usize];
+            hold(s, &u, &silence, |i| size(&u.packets[i]));
+        }
         (0, dir) => {
             let answer = control(s, &u);
             let mut st = s.state();
@@ -404,20 +579,88 @@ fn submit(s: &Shared, u: Submit) {
 /// Answers a control transfer: the data for IN, empty for OUT, `None` to
 /// stall.
 fn control(s: &Shared, u: &Submit) -> Option<Vec<u8>> {
-    let [request_type, request, v0, v1, i0, _, _, _] = u.setup;
+    let [request_type, request, v0, v1, i0, i1, _, _] = u.setup;
     let value = u16::from_le_bytes([v0, v1]);
     let kind = (request_type >> 5) & 3;
     let recipient = request_type & 0x1F;
-    let to_hid = recipient == 1 && i0 == d::IF_HID;
+    let to_hid = recipient == 1 && i0 == s.layout.if_hid;
+    let audio = s.layout.audio;
     match (kind, request) {
         // Standard requests.
         (0, 0x00) => Some(vec![0, 0]), // GET_STATUS
-        (0, 0x01 | 0x03 | 0x05 | 0x09 | 0x0B) => Some(Vec::new()), // features, address, config, alt
+        (0, 0x0B) if recipient == 1 => set_interface(s, i0, value as u8),
+        (0, 0x01 | 0x03 | 0x05 | 0x09) => Some(Vec::new()), // features, address, config
         (0, 0x06) => descriptor(s, (value >> 8) as u8, value as u8, to_hid),
         (0, 0x08) => Some(vec![1]), // GET_CONFIGURATION
-        (0, 0x0A) => Some(vec![0]), // GET_INTERFACE
+        (0, 0x0A) => Some(vec![*s.state().alt.get(i0 as usize)?]), // GET_INTERFACE
         // HID class requests.
         (1, _) if to_hid => hid_request(s, request, value, &u.data),
+        // Audio class requests to a feature unit of interface 0.
+        (1, _) if audio && recipient == 1 && i0 == 0 => {
+            unit_request(s, i1, request, value, &u.data)
+        }
+        // Sampling frequency of a streaming endpoint: fixed at 48 kHz.
+        (1, 0x01) if audio && recipient == 2 => Some(Vec::new()),
+        (1, 0x81..=0x84) if audio && recipient == 2 => Some(vec![0x80, 0xBB, 0x00]),
+        _ => None,
+    }
+}
+
+fn set_interface(s: &Shared, interface: u8, alt: u8) -> Option<Vec<u8>> {
+    let valid = match interface {
+        i if i == s.layout.if_hid => alt == 0,
+        0 => s.layout.audio && alt == 0,
+        d::IF_SPEAKER | d::IF_MIC => s.layout.audio && alt <= 1,
+        _ => false,
+    };
+    if !valid {
+        return None;
+    }
+    let before = std::mem::replace(&mut s.state().alt[interface as usize], alt);
+    if interface == d::IF_SPEAKER && before != alt {
+        log!(
+            "virtual controller {}: speaker {}",
+            s.serial,
+            if alt == 1 { "streaming" } else { "stopped" }
+        );
+        if alt == 0
+            && let Some(a) = &s.on_audio
+        {
+            a(AudioEvent::SpeakerStopped);
+        }
+    }
+    Some(Vec::new())
+}
+
+/// UAC 1.0 requests to feature units 2 (speaker) and 5 (microphone):
+/// mute (selector 1) and master volume (selector 2). The values are kept
+/// and read back but change nothing: haptics must not follow the volume.
+fn unit_request(s: &Shared, unit: u8, request: u8, value: u16, data: &[u8]) -> Option<Vec<u8>> {
+    let index = match unit {
+        d::UNIT_SPEAKER => 0,
+        d::UNIT_MIC => 1,
+        _ => return None,
+    };
+    let (selector, channel) = ((value >> 8) as u8, value as u8);
+    if channel != 0 {
+        return None;
+    }
+    let mut st = s.state();
+    let u = &mut st.units[index];
+    match (selector, request) {
+        (1, 0x01) => {
+            u.mute = *data.first()?;
+            Some(Vec::new())
+        }
+        (1, 0x81) => Some(vec![u.mute]),
+        (2, 0x01) => {
+            u.volume = i16::from_le_bytes([*data.first()?, *data.get(1)?]);
+            Some(Vec::new())
+        }
+        (2, 0x81) => Some(u.volume.to_le_bytes().to_vec()),
+        (2, 0x82) => Some(VOLUME_MIN.to_le_bytes().to_vec()),
+        (2, 0x83) => Some(VOLUME_MAX.to_le_bytes().to_vec()),
+        (2, 0x84) => Some(VOLUME_RES.to_le_bytes().to_vec()),
         _ => None,
     }
 }
@@ -425,7 +668,7 @@ fn control(s: &Shared, u: &Submit) -> Option<Vec<u8>> {
 fn descriptor(s: &Shared, kind: u8, index: u8, to_hid: bool) -> Option<Vec<u8>> {
     match kind {
         1 => Some(d::DEVICE.to_vec()),
-        2 => Some(d::CONFIGURATION.to_vec()),
+        2 => Some(s.layout.configuration.to_vec()),
         3 => d::string(index, &s.serial),
         0x21 if to_hid => Some(d::HID.to_vec()),
         0x22 if to_hid => Some(d::HID_REPORT_DESCRIPTOR.to_vec()),

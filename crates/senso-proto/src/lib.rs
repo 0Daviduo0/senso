@@ -12,6 +12,7 @@
 pub mod bridge;
 pub mod crc;
 pub mod feature;
+pub mod haptics;
 pub mod input;
 pub mod output;
 pub mod trigger;

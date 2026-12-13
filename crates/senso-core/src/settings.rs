@@ -7,10 +7,22 @@ use std::fs;
 
 use senso_shape::config;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// Serve a virtual controller and hide the physical one.
     pub virtual_pad: bool,
+    /// Give the virtual controller its speaker, for HD haptics. On unless
+    /// `audio=0`; read when a virtual controller is created.
+    pub audio: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            virtual_pad: false,
+            audio: true,
+        }
+    }
 }
 
 impl Settings {
@@ -21,8 +33,10 @@ impl Settings {
     fn parse(text: &str) -> Self {
         let mut s = Self::default();
         for (k, v) in text.lines().filter_map(config::split_line) {
-            if k == "virtual" {
-                s.virtual_pad = v == "1";
+            match k {
+                "virtual" => s.virtual_pad = v == "1",
+                "audio" => s.audio = v != "0",
+                _ => {}
             }
         }
         s
@@ -47,5 +61,7 @@ mod tests {
         assert!(!Settings::parse("virtual = 0").virtual_pad);
         assert!(Settings::parse("left.inner=5%\nvirtual = 1 # on").virtual_pad);
         assert!(!Settings::parse("").virtual_pad);
+        assert!(Settings::parse("").audio);
+        assert!(!Settings::parse("audio=0").audio);
     }
 }

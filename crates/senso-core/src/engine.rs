@@ -29,6 +29,7 @@ use crate::forward::Link;
 use crate::hidhide::{self, Hider};
 use crate::log::log;
 use crate::profiles::Active;
+use crate::settings::Settings;
 use crate::shaping::ShapeStore;
 use crate::virt::{self, SERIAL_PREFIX};
 use crate::win::{Notifier, wide};
@@ -324,10 +325,10 @@ fn lock(m: &Mutex<DeviceStatus>) -> std::sync::MutexGuard<'_, DeviceStatus> {
 }
 
 /// Raises the calling thread to the MMCSS "Games" class for its lifetime.
-struct MmcssGuard(HANDLE);
+pub(crate) struct MmcssGuard(HANDLE);
 
 impl MmcssGuard {
-    fn games() -> Option<Self> {
+    pub(crate) fn games() -> Option<Self> {
         let task = wide("Games");
         let mut index = 0u32;
         // SAFETY: valid NUL-terminated string and out pointer.
@@ -419,7 +420,7 @@ fn reader(info: DeviceInfo, ctx: &Reader) {
                 link = None;
             }
             if link.is_none() && Instant::now() >= next_attempt {
-                match Link::create(&device) {
+                match Link::create(&device, Settings::load().audio) {
                     Ok(l) => {
                         link = Some((l, Instant::now()));
                         light_sent = None;

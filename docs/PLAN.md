@@ -158,10 +158,18 @@ Ogni fase finisce con qualcosa di usabile e verificato sul DualSense reale.
   - dall'app, zona morta "radiale scalata" al 20% sulla levetta sinistra: il file cambia, il motore la applica entro un secondo e l'anteprima mostra 148,129 grezzo → 128,128 al gioco;
   - tutte le pagine si aprono senza errori.
 
-### Fase 6 (opzionale) — Haptics e altoparlante via BT
-- Interfacce audio USB (UAC1, isocrone a 48 kHz, 4 canali) sul pad virtuale.
-- Canali 3-4 → resample a 3 kHz → report `0x32`. Canali 1-2 → Opus → `0x36`/`0x39`.
-- Timer ad alta risoluzione, per non subire il throttling dei timer di Windows 11.
+### Fase 6 (opzionale) — Haptics e altoparlante via BT (haptics ✅, altoparlante da fare)
+- **Pad virtuale composito.** La configurazione USB è quella del DualSense cablato, byte per byte (227 byte, dal dump `config.bin` di dualsense-bluetooth-as-usb): interfaccia 0 controllo audio UAC 1.0, 1 altoparlante (iso OUT `0x01`, 4 canali, 16 bit, 48 kHz, 392 byte), 2 microfono (iso IN `0x82`, 2 canali), 3 HID. Unica differenza: `bInterval` HID 4 invece di 6, come nella fase 3. Seriale `SENSOVAn`, diversa da quella del layout solo HID (`SENSOVn`, con `audio = 0`), così Windows non confonde i driver già installati.
+- **USB/IP isocrono.** Si leggono i descrittori dei pacchetti che seguono il payload OUT. `RET_SUBMIT` riporta `start_frame`, il numero di pacchetti e un descrittore per pacchetto; per l'IN il payload è compatto, senza buchi. Un host controller muove un pacchetto per millisecondo, e il driver audio di Windows tiene il tempo su quello: un thread completa ogni URB isocrono solo quando i suoi pacchetti sarebbero partiti. I campioni invece vanno avanti subito. Il microfono risponde con silenzio.
+- **Richieste UAC.** `SET_INTERFACE` sulle alternate 0/1 (apre e chiude lo stream), mute e volume delle unità 2 e 5 (letti e restituiti, ma senza effetto: la vibrazione non deve seguire il volume), frequenza dell'endpoint fissa a 48 kHz.
+- **Haptics BT.** Canali 3-4 → media su 16 campioni (filtro a scatola, primo zero a 3 kHz) → int8 a 3 kHz → report `0x32` da 142 byte, un frame di 32 campioni stereo ogni 10,7 ms, da un thread con un handle suo e MMCSS. Il contatore di sequenza è condiviso con i `0x31`. Buffer anti-jitter: parte con 2 frame, oltre 6 scarta i più vecchi.
+- **Due comportamenti del controller, verificati con `sensoctl haptics`:**
+  - dopo qualche secondo senza `0x32` il controller chiude il percorso haptics, e serve di nuovo il blocco di controllo audio (`0x11`) prima dei frame;
+  - se il flusso si ferma e riparte, il controller resta fermo anche col blocco di controllo. Quindi il silenzio che Windows manda a speaker aperto viene inoltrato come ogni altro frame, e i report si fermano solo quando si ferma l'audio.
+- `thread::sleep` di Rust su Windows usa già un timer ad alta risoluzione, quindi non serve un timer proprio.
+- Al primo collegamento Windows può scegliere il pad come uscita audio predefinita, come per un DualSense cablato vero.
+- Verificato via Bluetooth: un tono di prova sui canali 3-4 del pad virtuale (150 Hz a sinistra e poi a destra, 60 Hz e 300 Hz su entrambi) arriva al controller con i lati giusti.
+- **Da fare:** altoparlante, cioè canali 1-2 → Opus → `0x36`/`0x39`, con volume e mute. Serve un encoder Opus.
 
 ## 6. Rischi noti
 

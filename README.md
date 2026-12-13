@@ -2,7 +2,7 @@
 
 Gestore nativo per Windows del controller **DualSense** (PS5), via USB e Bluetooth.
 
-> Stato: **fase 5**. Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. Sul pad virtuale applica zone morte, curve e corsa dei trigger, configurabili a caldo. I profili per gioco cambiano modalità e impostazioni da soli quando parte il gioco, e l'app WinUI 3 mostra tutto con un'anteprima dal vivo. In passthrough non scrive mai al controller. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
+> Stato: **fase 6** (vibrazione HD via Bluetooth; l'altoparlante manca ancora). Il motore gira in tray e segue i controller che si collegano e scollegano. In modalità **DualSense virtuale** presenta ai giochi un DualSense cablato, nasconde quello vero con HidHide e inoltra input e output (trigger, luce, motori) anche via Bluetooth. Sul pad virtuale applica zone morte, curve e corsa dei trigger, configurabili a caldo. I profili per gioco cambiano modalità e impostazioni da soli quando parte il gioco, e l'app WinUI 3 mostra tutto con un'anteprima dal vivo. Con un controller Bluetooth la vibrazione HD dei giochi arriva al controller come su USB. In passthrough non scrive mai al controller. Il piano completo è in [docs/PLAN.md](docs/PLAN.md).
 
 ## Obiettivi
 
@@ -62,7 +62,9 @@ Richiede [usbip-win2](https://github.com/vadimgrn/usbip-win2) 0.9.8.1, 0.9.8.0 o
 - La scelta resta tra un avvio e l'altro (`%LOCALAPPDATA%\Senso\core.ini`).
 - Ogni modifica a HidHide viene prima annotata in `%LOCALAPPDATA%\Senso\hidhide.journal`. Spegnendo la modalità, uscendo o riavviando il motore dopo un crash, il motore annulla esattamente quelle modifiche e il controller torna visibile.
 - Per i giochi su Steam, Steam Input va disattivato, altrimenti Steam prende il controller.
-- Per ora il pad virtuale espone solo la funzione HID: niente altoparlante, microfono e vibrazione HD (fase 6).
+- Il pad virtuale è il DualSense cablato completo: altoparlante a 4 canali, microfono e HID. I giochi mandano la vibrazione HD come audio sui canali 3-4; con un controller Bluetooth il motore la converte nei report `0x32`. L'audio dei canali 1-2 (altoparlante del controller) per ora non viene inoltrato, e il microfono resta muto.
+- Al primo collegamento Windows può scegliere "Speakers (Wireless Controller)" come uscita audio predefinita, come per un DualSense collegato via cavo. In quel caso va rimessa a mano quella di prima.
+- Con `audio = 0` in `core.ini` il pad virtuale torna solo HID, senza dispositivo audio e senza vibrazione HD. Vale dal successivo collegamento del pad.
 
 ### Profili per gioco
 
@@ -122,6 +124,7 @@ sensoctl light "#FF0078" --player 1
 sensoctl trigger right feedback 0 8
 sensoctl trigger left weapon 2 6 8
 sensoctl reset
+sensoctl haptics --hz 150               # vibrazione HD di prova via Bluetooth (0x32)
 sensoctl shape                          # zone morte e curve attive
 sensoctl shape set left.inner 10%       # cambia una chiave in core.ini
 sensoctl shape unset all                # torna all'input grezzo

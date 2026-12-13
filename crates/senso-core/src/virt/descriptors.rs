@@ -2,8 +2,13 @@
 //!
 //! A wired DualSense is a composite device: audio control, speaker and
 //! headset streaming (interfaces 0-2) and the HID game pad (interface 3).
-//! This first version exposes the HID function alone, as a plain
-//! single-interface device; audio comes with HD haptics (phase 6).
+//! The virtual pad offers two layouts:
+//! - [`AUDIO`], the real composite device, so games can send HD haptics as
+//!   audio on channels 3-4 of the speaker (phase 6). Its configuration is
+//!   the controller's own, byte for byte, from the dump in
+//!   github.com/arpan2711/dualsense-bluetooth-as-usb (`descriptors/usb/
+//!   config.bin`, 227 bytes);
+//! - [`HID_ONLY`], the HID function alone, for `audio=0`.
 //!
 //! Device and HID descriptors follow `lsusb -v` of a real controller, and
 //! the report descriptor is the controller's own, byte for byte, from the
@@ -11,18 +16,28 @@
 //! (273 bytes: input 0x01, output 0x02 and the feature reports).
 //! Differences from the real device:
 //! - the interrupt endpoints poll every 1 ms (`bInterval` 4 at high
-//!   speed) instead of 4 ms, so a Bluetooth controller's ~700 reports/s
-//!   reach the game without being thinned out;
+//!   speed) instead of 4 ms (`bInterval` 6), so a Bluetooth controller's
+//!   ~700 reports/s reach the game without being thinned out;
 //! - the device has a serial string, so the engine can tell its own
-//!   virtual controllers from physical ones.
+//!   virtual controllers from physical ones. The two layouts use different
+//!   serials, so Windows never mixes up their cached driver setup.
 
 pub const VID: u16 = 0x054C;
 pub const PID: u16 = 0x0CE6;
 pub const BCD_DEVICE: u16 = 0x0100;
 /// `USB_SPEED_HIGH` in the Linux enumeration used by USB/IP.
 pub const SPEED_HIGH: u32 = 3;
-pub const NUM_INTERFACES: u8 = 1;
-pub const IF_HID: u8 = 0;
+/// Isochronous OUT endpoint 0x01: speaker and haptics, 4 x 16-bit, 48 kHz.
+pub const EP_SPEAKER: u32 = 1;
+/// Isochronous IN endpoint 0x82: microphone, 2 x 16-bit, 48 kHz.
+pub const EP_MIC: u32 = 2;
+pub const IF_SPEAKER: u8 = 1;
+pub const IF_MIC: u8 = 2;
+/// Feature units of the speaker and microphone paths.
+pub const UNIT_SPEAKER: u8 = 2;
+pub const UNIT_MIC: u8 = 5;
+/// Microphone bytes per 1 ms packet: 48 frames x 2 channels x 2 bytes.
+pub const MIC_PACKET: u32 = 48 * 2 * 2;
 /// Interrupt IN endpoint 0x84: input reports.
 pub const EP_INPUT: u32 = 4;
 /// Interrupt OUT endpoint 0x03: output reports.
@@ -30,6 +45,36 @@ pub const EP_OUTPUT: u32 = 3;
 
 /// Serial strings of virtual controllers start with this.
 pub const SERIAL_PREFIX: &str = "SENSOV";
+
+/// One way of presenting the virtual controller.
+pub struct Layout {
+    pub configuration: &'static [u8],
+    pub num_interfaces: u8,
+    pub if_hid: u8,
+    pub audio: bool,
+    /// Added to [`SERIAL_PREFIX`].
+    pub serial_tag: &'static str,
+    /// `(class, subclass, protocol)` of each interface, for `OP_REP_DEVLIST`.
+    pub interfaces: &'static [[u8; 3]],
+}
+
+pub const AUDIO: Layout = Layout {
+    configuration: &CONFIGURATION_AUDIO,
+    num_interfaces: 4,
+    if_hid: 3,
+    audio: true,
+    serial_tag: "A",
+    interfaces: &[[1, 1, 0], [1, 2, 0], [1, 2, 0], [3, 0, 0]],
+};
+
+pub const HID_ONLY: Layout = Layout {
+    configuration: &CONFIGURATION,
+    num_interfaces: 1,
+    if_hid: 0,
+    audio: false,
+    serial_tag: "",
+    interfaces: &[[3, 0, 0]],
+};
 
 pub const HID_REPORT_DESCRIPTOR: [u8; 273] = [
     0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35,
@@ -82,14 +127,14 @@ pub const CONFIGURATION: [u8; CONFIGURATION_LEN] = {
         0x02,
         CONFIGURATION_LEN as u8,
         0x00,
-        NUM_INTERFACES,
+        1, // one interface
         0x01,
         0x00,
         0xC0,
         0xFA, // 500 mA
         0x09,
         0x04,
-        IF_HID,
+        0, // interface 0
         0x00,
         0x02,
         0x03,
@@ -119,6 +164,43 @@ pub const CONFIGURATION: [u8; CONFIGURATION_LEN] = {
     }
     out
 };
+
+const CONFIGURATION_AUDIO_LEN: usize = 227;
+
+/// The wired controller's configuration. Only the two HID `bInterval`
+/// bytes differ (4 instead of 6, see the module notes).
+#[rustfmt::skip]
+pub const CONFIGURATION_AUDIO: [u8; CONFIGURATION_AUDIO_LEN] = [
+    0x09, 0x02, 0xE3, 0x00, 0x04, 0x01, 0x00, 0xC0, 0xFA, // 4 interfaces, 500 mA
+    // Interface 0: audio control.
+    0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00,
+    0x0A, 0x24, 0x01, 0x00, 0x01, 0x49, 0x00, 0x02, 0x01, 0x02, // UAC 1.0, streaming 1 and 2
+    0x0C, 0x24, 0x02, 0x01, 0x01, 0x01, 0x06, 0x04, 0x33, 0x00, 0x00, 0x00, // IT 1: USB stream, 4 ch
+    0x0C, 0x24, 0x06, 0x02, 0x01, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, // FU 2: mute, volume
+    0x09, 0x24, 0x03, 0x03, 0x01, 0x03, 0x04, 0x02, 0x00, // OT 3: speaker
+    0x0C, 0x24, 0x02, 0x04, 0x02, 0x04, 0x03, 0x02, 0x03, 0x00, 0x00, 0x00, // IT 4: headset mic, 2 ch
+    0x09, 0x24, 0x06, 0x05, 0x04, 0x01, 0x03, 0x00, 0x00, // FU 5: mute, volume
+    0x09, 0x24, 0x03, 0x06, 0x01, 0x01, 0x01, 0x05, 0x00, // OT 6: USB stream
+    // Interface 1: speaker, alternate 1 streams.
+    0x09, 0x04, 0x01, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00,
+    0x09, 0x04, 0x01, 0x01, 0x01, 0x01, 0x02, 0x00, 0x00,
+    0x07, 0x24, 0x01, 0x01, 0x01, 0x01, 0x00, // terminal 1, PCM
+    0x0B, 0x24, 0x02, 0x01, 0x04, 0x02, 0x10, 0x01, 0x80, 0xBB, 0x00, // 4 ch, 16 bit, 48 kHz
+    0x09, 0x05, 0x01, 0x09, 0x88, 0x01, 0x04, 0x00, 0x00, // iso OUT adaptive, 392 bytes, 1 ms
+    0x07, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00,
+    // Interface 2: microphone, alternate 1 streams.
+    0x09, 0x04, 0x02, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00,
+    0x09, 0x04, 0x02, 0x01, 0x01, 0x01, 0x02, 0x00, 0x00,
+    0x07, 0x24, 0x01, 0x06, 0x01, 0x01, 0x00, // terminal 6, PCM
+    0x0B, 0x24, 0x02, 0x01, 0x02, 0x02, 0x10, 0x01, 0x80, 0xBB, 0x00, // 2 ch, 16 bit, 48 kHz
+    0x09, 0x05, 0x82, 0x05, 0xC4, 0x00, 0x04, 0x00, 0x00, // iso IN async, 196 bytes, 1 ms
+    0x07, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00,
+    // Interface 3: HID.
+    0x09, 0x04, 0x03, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
+    0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x11, 0x01, // HID 1.11, report descriptor 273 bytes
+    0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x04,
+    0x07, 0x05, 0x03, 0x03, 0x40, 0x00, 0x04,
+];
 
 /// String descriptor `index`; `serial` answers index 3.
 pub fn string(index: u8, serial: &str) -> Option<Vec<u8>> {
@@ -158,6 +240,29 @@ mod tests {
         assert_eq!(u16::from_le_bytes([HID[7], HID[8]]), 273);
         assert_eq!(&CONFIGURATION[27..30], &[0x07, 0x05, 0x84]);
         assert_eq!(&CONFIGURATION[34..37], &[0x07, 0x05, 0x03]);
+    }
+
+    #[test]
+    fn audio_configuration_walks_cleanly() {
+        let c = &CONFIGURATION_AUDIO;
+        assert_eq!(u16::from_le_bytes([c[2], c[3]]) as usize, c.len());
+        let (mut i, mut interfaces, mut endpoints) = (0, 0, Vec::new());
+        while i < c.len() {
+            let len = c[i] as usize;
+            assert!(len > 0 && i + len <= c.len());
+            match c[i + 1] {
+                0x04 if c[i + 3] == 0 => interfaces += 1,
+                0x05 => endpoints.push(c[i + 2]),
+                0x21 => assert_eq!(&c[i..i + len], &HID),
+                _ => {}
+            }
+            i += len;
+        }
+        assert_eq!(interfaces, AUDIO.num_interfaces);
+        assert_eq!(endpoints, [0x01, 0x82, 0x84, 0x03]);
+        assert_eq!(AUDIO.interfaces.len(), 4);
+        // The audio control header's wTotalLength covers the class part.
+        assert_eq!(u16::from_le_bytes([c[23], c[24]]), 0x49);
     }
 
     #[test]

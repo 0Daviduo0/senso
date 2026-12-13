@@ -87,6 +87,12 @@ mod tests {
     }
 
     #[test]
+    fn output_seed_state_matches_reference() {
+        // ds5-bt-haptics starts from the state after 0xA2, written ~0xEADA2D49.
+        assert_eq!(update(0xFFFF_FFFF, &[SEED_OUTPUT]), !0xEADA_2D49);
+    }
+
+    #[test]
     fn seal_then_verify() {
         let mut report = [0u8; 78];
         report[0] = 0x31;
